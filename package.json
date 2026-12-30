@@ -1,0 +1,69 @@
+{
+  "version": "2.0.0",
+  "author": "ixxz",
+  "private": true,
+  "dependencies": {},
+  "keywords": [
+    "pebble-app"
+  ],
+  "pebble": {
+    "sdkVersion": "3",
+    "resources": {
+      "media": [
+        {
+          "type": "font",
+          "name": "FONT_12",
+          "file": "fonts/lucida.ttf"
+        },
+        {
+          "type": "font",
+          "name": "FONT_15",
+          "file": "fonts/lucida.ttf"
+        },
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        }
+      ]
+    },
+    "projectType": "native",
+    "uuid": "e8adaf55-a533-419e-968e-6ed21efd9784",
+    "messageKeys": {
+      "EVENT_TEXT": 0,
+      "EVENT_COLOR": 1,
+      "CFG_VIBRATE_BT": 11,
+      "CFG_TIME_MODE": 12,
+      "CFG_ENABLE_TIME": 13,
+      "CFG_ENABLE_QUIET": 14,
+      "CFG_ENABLE_BT": 15,
+      "CFG_ENABLE_BATT": 16,
+      "CFG_ENABLE_FOCUS": 17,
+      "CFG_ENABLE_HEALTH": 18,
+      "CFG_TIME_INTERVAL": 19,
+      "CFG_THEME_MODE": 20,
+      "CFG_DARK_START": 21,
+      "CFG_LIGHT_START": 22,
+      "CFG_FONT_SIZE": 23
+    },
+    "enableMultiJS": true,
+    "displayName": "Tail",
+    "watchapp": {
+      "onlyShownOnCommunication": false,
+      "hiddenApp": false,
+      "watchface": true
+    },
+    "targetPlatforms": [
+      "aplite",
+      "basalt",
+      "chalk",
+      "diorite",
+      "emery"
+    ],
+    "capabilities": [
+      "configurable"
+    ]
+  },
+  "name": "events"
+}

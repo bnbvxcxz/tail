@@ -1,0 +1,973 @@
+#include <pebble.h>
+#include "config.h"
+#include "event_log.h"
+#include "plugins.h"
+
+#define ANIMATION_DURATION_MS 220
+
+#if defined(PBL_PLATFORM_EMERY)
+  #define NORMAL_LINE_HEIGHT 16
+  #define NORMAL_LINE_BOX_HEIGHT 20
+  #define HEADER_HEIGHT 50
+  #define TOP_PAD 2
+  #define BOTTOM_PAD 6
+#elif defined(PBL_ROUND)
+  #define NORMAL_LINE_HEIGHT 15
+  #define NORMAL_LINE_BOX_HEIGHT 19
+  #define HEADER_HEIGHT 52
+  #define TOP_PAD 2
+  #define BOTTOM_PAD 6
+#else
+  #define NORMAL_LINE_HEIGHT 15
+  #define NORMAL_LINE_BOX_HEIGHT 19
+  #define HEADER_HEIGHT 44
+  #define TOP_PAD 2
+  #define BOTTOM_PAD 4
+#endif
+
+#define H_PAD PBL_IF_ROUND_ELSE(18, 6)
+
+#define PERSIST_MAGIC 0x45564E54UL
+#define PERSIST_VERSION 2
+#define PERSIST_KEY_META 100
+#define PERSIST_KEY_CHUNK_BASE 101
+#define PERSIST_KEY_CONFIG 200
+#define PERSIST_ENTRIES_PER_CHUNK 2
+
+#define MARQUEE_START_PAUSE_MS 600
+#define MARQUEE_END_PAUSE_MS 1200
+#define MARQUEE_TICK_MS 90
+
+#if defined(PBL_PLATFORM_APLITE)
+  #define APPMESSAGE_INBOX_SIZE 128
+#else
+  #define APPMESSAGE_INBOX_SIZE 512
+#endif
+#define APPMESSAGE_OUTBOX_SIZE 64
+
+typedef struct {
+  uint32_t magic;
+  uint8_t version;
+  uint8_t count;
+} PersistMeta;
+
+static Window *s_window;
+static Layer *s_header_layer;
+static Layer *s_events_layer;
+static Layer *s_marquee_layer;
+static GFont s_custom_font_small;
+static GFont s_custom_font;
+static GFont s_font;
+static GFont s_header_font;
+static GFont s_header_meta_font;
+static AppTimer *s_header_timer = NULL;
+static int16_t s_line_height = NORMAL_LINE_HEIGHT;
+static int16_t s_line_box_height = NORMAL_LINE_BOX_HEIGHT;
+static bool s_is_dark = true;
+static EventLog s_log;
+static AppConfig s_config;
+
+static Animation *s_anim = NULL;
+static AnimationImplementation s_anim_impl;
+static int16_t s_scroll_offset = 0;
+
+typedef enum {
+  MARQUEE_PAUSE_START = 0,
+  MARQUEE_SCROLL,
+  MARQUEE_PAUSE_END,
+} MarqueePhase;
+
+static AppTimer *s_marquee_timer = NULL;
+static MarqueePhase s_marquee_phase = MARQUEE_PAUSE_START;
+static int s_marquee_age = -1;
+static int16_t s_marquee_offset = 0;
+static int16_t s_marquee_overflow = 0;
+static int16_t s_marquee_text_w = 0;
+
+/************************** Theme & Font *****************************/
+
+static void refresh_theme(void) {
+  time_t now = time(NULL);
+  struct tm *t = localtime(&now);
+  int hour = (t != NULL) ? t->tm_hour : 12;
+  s_is_dark = app_config_is_dark_at_hour(&s_config, hour);
+}
+
+static void apply_font_size(void) {
+  switch (s_config.font_size) {
+    case FONT_SIZE_SMALL:
+      s_font = s_custom_font_small;
+      s_line_height = 12;
+      s_line_box_height = 16;
+      break;
+    case FONT_SIZE_LARGE:
+      s_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+      s_line_height = 18;
+      s_line_box_height = 22;
+      break;
+    case FONT_SIZE_XL:
+      s_font = fonts_get_system_font(FONT_KEY_GOTHIC_24);
+      s_line_height = 24;
+      s_line_box_height = 28;
+      break;
+    case FONT_SIZE_NORMAL:
+    default:
+      s_font = s_custom_font;
+      s_line_height = NORMAL_LINE_HEIGHT;
+      s_line_box_height = NORMAL_LINE_BOX_HEIGHT;
+      break;
+  }
+}
+
+static int16_t marquee_step_px(void) {
+  switch (s_config.font_size) {
+    case FONT_SIZE_SMALL:
+      return 2;
+    case FONT_SIZE_LARGE:
+      return 4;
+    case FONT_SIZE_XL:
+      return 5;
+    case FONT_SIZE_NORMAL:
+    default:
+      return 3;
+  }
+}
+
+static bool has_non_ascii(const char *text) {
+  if (text == NULL) {
+    return false;
+  }
+  for (const unsigned char *p = (const unsigned char *)text; *p != '\0'; p++) {
+    if (*p >= 0x80u) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static GFont font_for_text(const char *text) {
+  if ((s_config.font_size == FONT_SIZE_NORMAL || s_config.font_size == FONT_SIZE_SMALL) &&
+      has_non_ascii(text)) {
+    return fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  }
+  return s_font;
+}
+
+/************************** Color Mapping ****************************/
+
+static GColor bg_color(void) {
+  return s_is_dark ? GColorBlack : GColorWhite;
+}
+
+static GColor color_for_event(EventColor color) {
+#if defined(PBL_COLOR)
+  if (s_is_dark) {
+    switch (color) {
+      case EVENT_COLOR_TIME:
+        return GColorWhite;
+      case EVENT_COLOR_GOOD:
+        return GColorBrightGreen;
+      case EVENT_COLOR_WARN:
+        return GColorChromeYellow;
+      case EVENT_COLOR_ALERT:
+        return GColorSunsetOrange;
+      case EVENT_COLOR_INFO:
+        return GColorPictonBlue;
+      case EVENT_COLOR_MUTED:
+        return GColorDarkGray;
+      case EVENT_COLOR_ACCENT:
+        return GColorCyan;
+      case EVENT_COLOR_DEFAULT:
+      default:
+        return GColorWhite;
+    }
+  } else {
+    switch (color) {
+      case EVENT_COLOR_TIME:
+        return GColorBlack;
+      case EVENT_COLOR_GOOD:
+        return GColorDarkGreen;
+      case EVENT_COLOR_WARN:
+        return GColorWindsorTan;
+      case EVENT_COLOR_ALERT:
+        return GColorDarkCandyAppleRed;
+      case EVENT_COLOR_INFO:
+        return GColorDukeBlue;
+      case EVENT_COLOR_MUTED:
+        return GColorDarkGray;
+      case EVENT_COLOR_ACCENT:
+        return GColorCobaltBlue;
+      case EVENT_COLOR_DEFAULT:
+      default:
+        return GColorBlack;
+    }
+  }
+#else
+  (void)color;
+  return s_is_dark ? GColorWhite : GColorBlack;
+#endif
+}
+
+/************************** Persistence ******************************/
+
+static void config_load(void) {
+  app_config_defaults(&s_config);
+  AppConfig stored;
+  if (persist_read_data(PERSIST_KEY_CONFIG, &stored, sizeof(stored)) == (int)sizeof(stored)) {
+    if (app_config_is_valid(&stored)) {
+      app_config_sanitize(&stored);
+      s_config = stored;
+    }
+  }
+}
+
+static void config_save(void) {
+  persist_write_data(PERSIST_KEY_CONFIG, &s_config, sizeof(s_config));
+}
+
+static void history_save(void) {
+  size_t count = event_log_history_count(&s_log);
+  PersistMeta meta = {
+    .magic = PERSIST_MAGIC,
+    .version = PERSIST_VERSION,
+    .count = (uint8_t)count,
+  };
+  persist_write_data(PERSIST_KEY_META, &meta, sizeof(meta));
+
+  // Save in oldest-to-newest order in chunks under 256 bytes each.
+  EventEntry chunk[PERSIST_ENTRIES_PER_CHUNK];
+  size_t saved = 0;
+  uint32_t chunk_key = PERSIST_KEY_CHUNK_BASE;
+  while (saved < count) {
+    size_t n = 0;
+    while (n < PERSIST_ENTRIES_PER_CHUNK && saved < count) {
+      size_t age = count - 1 - saved;
+      const EventEntry *entry = event_log_get_history(&s_log, age);
+      if (entry != NULL) {
+        chunk[n++] = *entry;
+      }
+      saved++;
+    }
+    if (n > 0) {
+      persist_write_data(chunk_key++, chunk, n * sizeof(EventEntry));
+    }
+  }
+}
+
+static void history_load(void) {
+  PersistMeta meta;
+  if (persist_read_data(PERSIST_KEY_META, &meta, sizeof(meta)) != (int)sizeof(meta)) {
+    return;
+  }
+  if (meta.magic != PERSIST_MAGIC || meta.version != PERSIST_VERSION) {
+    return;
+  }
+  size_t count = meta.count;
+  if (count > EVENT_HISTORY_CAPACITY) {
+    count = EVENT_HISTORY_CAPACITY;
+  }
+
+  EventEntry chunk[PERSIST_ENTRIES_PER_CHUNK];
+  size_t loaded = 0;
+  uint32_t chunk_key = PERSIST_KEY_CHUNK_BASE;
+  while (loaded < count) {
+    size_t expected = count - loaded;
+    if (expected > PERSIST_ENTRIES_PER_CHUNK) {
+      expected = PERSIST_ENTRIES_PER_CHUNK;
+    }
+    int bytes = persist_read_data(chunk_key++, chunk, expected * sizeof(EventEntry));
+    if (bytes <= 0) {
+      break;
+    }
+    size_t actual = (size_t)bytes / sizeof(EventEntry);
+    for (size_t i = 0; i < actual; i++) {
+      chunk[i].text[EVENT_MAX_LEN - 1] = '\0';
+      event_log_push_history(
+        &s_log,
+        (EventSource)chunk[i].source,
+        (EventColor)chunk[i].color,
+        chunk[i].text
+      );
+    }
+    loaded += actual;
+  }
+}
+
+/************************** Header Bar *******************************/
+
+static bool header_use_24h(void) {
+  if (s_config.time_mode == TIME_MODE_12H) {
+    return false;
+  }
+  if (s_config.time_mode == TIME_MODE_24H) {
+    return true;
+  }
+  return clock_is_24h_style();
+}
+
+static void header_layer_update(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, bg_color());
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  // Clock on the left (blocky LECO font).
+  time_t now = time(NULL);
+  struct tm *t = localtime(&now);
+  char time_buf[16];
+  if (t != NULL) {
+#if defined(PBL_PLATFORM_EMERY)
+    if (header_use_24h()) {
+      strftime(time_buf, sizeof(time_buf), "%H:%M", t);
+    } else {
+      char raw[16];
+      strftime(raw, sizeof(raw), "%I:%M %p", t);
+      const char *start = (raw[0] == '0') ? raw + 1 : raw;
+      snprintf(time_buf, sizeof(time_buf), "%s", start);
+    }
+#else
+    if (header_use_24h()) {
+      strftime(time_buf, sizeof(time_buf), "%H:%M", t);
+    } else {
+      char raw[16];
+      strftime(raw, sizeof(raw), "%I:%M", t);
+      const char *start = (raw[0] == '0') ? raw + 1 : raw;
+      snprintf(time_buf, sizeof(time_buf), "%s", start);
+    }
+#endif
+  } else {
+    snprintf(time_buf, sizeof(time_buf), "--:--");
+  }
+
+  int16_t clock_y = 2;
+#if defined(PBL_PLATFORM_EMERY)
+  clock_y = 4;
+#elif defined(PBL_ROUND)
+  clock_y = 8;
+#endif
+  graphics_context_set_text_color(ctx, color_for_event(EVENT_COLOR_TIME));
+  graphics_draw_text(
+    ctx,
+    time_buf,
+    s_header_font,
+    GRect(H_PAD, clock_y, bounds.size.w - (2 * H_PAD) - 56, bounds.size.h - clock_y),
+    GTextOverflowModeTrailingEllipsis,
+    GTextAlignmentLeft,
+    NULL
+  );
+
+  // Battery % + BT status dot on the right.
+  BatteryChargeState batt = battery_state_service_peek();
+  bool connected = connection_service_peek_pebble_app_connection();
+
+  EventColor batt_color = EVENT_COLOR_MUTED;
+  if (batt.is_charging) {
+    batt_color = EVENT_COLOR_GOOD;
+  } else if (batt.charge_percent <= 20) {
+    batt_color = EVENT_COLOR_ALERT;
+  } else if (batt.charge_percent <= 40) {
+    batt_color = EVENT_COLOR_WARN;
+  }
+
+  char batt_buf[8];
+  snprintf(batt_buf, sizeof(batt_buf), "%d%%", batt.charge_percent);
+
+  int16_t dot_x = bounds.size.w - H_PAD - 4;
+  int16_t dot_y = (HEADER_HEIGHT - 16) / 2;
+#if defined(PBL_ROUND)
+  dot_y += 2;
+#endif
+  GColor dot_color = color_for_event(connected ? EVENT_COLOR_GOOD : EVENT_COLOR_ALERT);
+  graphics_context_set_fill_color(ctx, dot_color);
+  graphics_context_set_stroke_color(ctx, dot_color);
+  if (connected) {
+    graphics_fill_circle(ctx, GPoint(dot_x, dot_y), 3);
+  } else {
+    graphics_draw_circle(ctx, GPoint(dot_x, dot_y), 3);
+  }
+
+  int16_t meta_y = dot_y - 9;
+  graphics_context_set_text_color(ctx, color_for_event(batt_color));
+  graphics_draw_text(
+    ctx,
+    batt_buf,
+    s_header_meta_font,
+    GRect(bounds.size.w - H_PAD - 48, meta_y, 38, 18),
+    GTextOverflowModeTrailingEllipsis,
+    GTextAlignmentRight,
+    NULL
+  );
+
+  // Subtle shell prompt line.
+  int16_t prompt_y = bounds.size.h - 17;
+  graphics_context_set_text_color(ctx, color_for_event(EVENT_COLOR_MUTED));
+  graphics_draw_text(
+    ctx,
+    "$ tail -f",
+    s_header_meta_font,
+    GRect(H_PAD, prompt_y, bounds.size.w - (2 * H_PAD), 16),
+    GTextOverflowModeTrailingEllipsis,
+    GTextAlignmentLeft,
+    NULL
+  );
+}
+
+static void header_timer_schedule(void);
+
+static void header_timer_cb(void *context) {
+  (void)context;
+  s_header_timer = NULL;
+
+  if (s_config.theme_mode == THEME_AUTO) {
+    bool was_dark = s_is_dark;
+    refresh_theme();
+    if (s_is_dark != was_dark && s_window != NULL) {
+      window_set_background_color(s_window, bg_color());
+      if (s_events_layer != NULL) {
+        layer_mark_dirty(s_events_layer);
+      }
+    }
+  }
+  if (s_header_layer != NULL) {
+    layer_mark_dirty(s_header_layer);
+  }
+  header_timer_schedule();
+}
+
+static void header_timer_schedule(void) {
+  if (s_header_timer != NULL) {
+    app_timer_cancel(s_header_timer);
+    s_header_timer = NULL;
+  }
+  time_t now = time(NULL);
+  struct tm *t = localtime(&now);
+  int secs = (t != NULL) ? t->tm_sec : 0;
+  uint32_t delay_ms = (uint32_t)((60 - secs) * 1000 + 50);
+  s_header_timer = app_timer_register(delay_ms, header_timer_cb, NULL);
+}
+
+static void header_timer_stop(void) {
+  if (s_header_timer != NULL) {
+    app_timer_cancel(s_header_timer);
+    s_header_timer = NULL;
+  }
+}
+
+/************************** Marquee (one-shot on shake) **************/
+
+static void marquee_stop(void) {
+  if (s_marquee_timer != NULL) {
+    app_timer_cancel(s_marquee_timer);
+    s_marquee_timer = NULL;
+  }
+  s_marquee_age = -1;
+  s_marquee_offset = 0;
+  s_marquee_overflow = 0;
+  s_marquee_phase = MARQUEE_PAUSE_START;
+  if (s_marquee_layer != NULL) {
+    layer_set_hidden(s_marquee_layer, true);
+  }
+  if (s_events_layer != NULL) {
+    layer_mark_dirty(s_events_layer);
+  }
+}
+
+static void marquee_tick(void *context) {
+  (void)context;
+  s_marquee_timer = NULL;
+
+  if (s_marquee_layer == NULL || s_marquee_age < 0 || s_marquee_overflow <= 0) {
+    marquee_stop();
+    return;
+  }
+
+  switch (s_marquee_phase) {
+    case MARQUEE_PAUSE_START:
+      s_marquee_phase = MARQUEE_SCROLL;
+      s_marquee_timer = app_timer_register(MARQUEE_TICK_MS, marquee_tick, NULL);
+      break;
+    case MARQUEE_SCROLL:
+      s_marquee_offset += marquee_step_px();
+      if (s_marquee_offset >= s_marquee_overflow) {
+        s_marquee_offset = s_marquee_overflow;
+        s_marquee_phase = MARQUEE_PAUSE_END;
+        s_marquee_timer = app_timer_register(MARQUEE_END_PAUSE_MS, marquee_tick, NULL);
+      } else {
+        s_marquee_timer = app_timer_register(MARQUEE_TICK_MS, marquee_tick, NULL);
+      }
+      layer_mark_dirty(s_marquee_layer);
+      break;
+    case MARQUEE_PAUSE_END:
+      // One-shot complete: stop timer and return to static ellipsized row.
+      marquee_stop();
+      break;
+  }
+}
+
+static void marquee_trigger_latest(void) {
+  if (s_anim != NULL || s_events_layer == NULL || s_marquee_layer == NULL) {
+    return;
+  }
+  // Ignore shake if already scrolling.
+  if (s_marquee_age >= 0) {
+    return;
+  }
+
+#if PBL_API_EXISTS(layer_get_unobstructed_bounds)
+  GRect bounds = layer_get_unobstructed_bounds(s_events_layer);
+#else
+  GRect bounds = layer_get_bounds(s_events_layer);
+#endif
+  int16_t view_w = bounds.size.w - (2 * H_PAD);
+  if (view_w <= 0) {
+    return;
+  }
+
+  int16_t base_y = bounds.origin.y + TOP_PAD;
+  size_t count = event_log_history_count(&s_log);
+  uint32_t seen_bucket_mask = 0;
+
+  // Find the newest visible active (latest-of-its-type) line that overflows.
+  for (size_t age = 0; age < count; age++) {
+    int16_t y = base_y + (int16_t)(age * s_line_height);
+    if (y >= bounds.origin.y + bounds.size.h) {
+      break;
+    }
+    const EventEntry *entry = event_log_get_history(&s_log, age);
+    if (entry == NULL) {
+      continue;
+    }
+
+    uint32_t bucket = (entry->source == EVENT_SOURCE_EXTERNAL)
+      ? (16u + (entry->color & 0x0Fu))
+      : (entry->source & 0x0Fu);
+    uint32_t bit = 1u << bucket;
+    if (seen_bucket_mask & bit) {
+      // Skip older superseded entries of the same type.
+      continue;
+    }
+    seen_bucket_mask |= bit;
+
+    GSize measured = graphics_text_layout_get_content_size(
+      entry->text,
+      font_for_text(entry->text),
+      GRect(0, 0, 2000, s_line_box_height),
+      GTextOverflowModeFill,
+      GTextAlignmentLeft
+    );
+    if (measured.w > view_w) {
+      s_marquee_age = (int)age;
+      s_marquee_text_w = measured.w;
+      s_marquee_overflow = measured.w - view_w + 6;
+      s_marquee_offset = 0;
+      s_marquee_phase = MARQUEE_PAUSE_START;
+      layer_set_frame(s_marquee_layer, GRect(bounds.origin.x + H_PAD, y, view_w, s_line_box_height));
+      layer_set_hidden(s_marquee_layer, false);
+      layer_mark_dirty(s_events_layer);
+      layer_mark_dirty(s_marquee_layer);
+      s_marquee_timer = app_timer_register(MARQUEE_START_PAUSE_MS, marquee_tick, NULL);
+      return;
+    }
+  }
+}
+
+static void marquee_auto_start(void *context) {
+  (void)context;
+  s_marquee_timer = NULL;
+  marquee_trigger_latest();
+}
+
+static void tap_handler(AccelAxisType axis, int32_t direction) {
+  (void)axis;
+  (void)direction;
+  marquee_trigger_latest();
+}
+
+static void marquee_layer_update(Layer *layer, GContext *ctx) {
+  if (s_marquee_age < 0) {
+    return;
+  }
+  const EventEntry *entry = event_log_get_history(&s_log, (size_t)s_marquee_age);
+  if (entry == NULL) {
+    return;
+  }
+  GRect bounds = layer_get_bounds(layer);
+  graphics_context_set_text_color(ctx, color_for_event((EventColor)entry->color));
+  graphics_draw_text(
+    ctx,
+    entry->text,
+    font_for_text(entry->text),
+    GRect(-s_marquee_offset, 0, s_marquee_text_w + 8, bounds.size.h),
+    GTextOverflowModeFill,
+    GTextAlignmentLeft,
+    NULL
+  );
+}
+
+/************************** Rendering ********************************/
+
+static void events_layer_update(Layer *layer, GContext *ctx) {
+  GRect full_bounds = layer_get_bounds(layer);
+#if PBL_API_EXISTS(layer_get_unobstructed_bounds)
+  GRect bounds = layer_get_unobstructed_bounds(layer);
+#else
+  GRect bounds = full_bounds;
+#endif
+
+  graphics_context_set_fill_color(ctx, bg_color());
+  graphics_fill_rect(ctx, full_bounds, 0, GCornerNone);
+
+  size_t count = event_log_history_count(&s_log);
+  int16_t text_width = bounds.size.w - (2 * H_PAD);
+  if (count == 0 || text_width <= 0) {
+    return;
+  }
+
+  int16_t base_y = bounds.origin.y + TOP_PAD + s_scroll_offset;
+  uint32_t seen_bucket_mask = 0;
+
+  for (size_t age = 0; age < count; age++) {
+    const EventEntry *entry = event_log_get_history(&s_log, age);
+    if (entry == NULL) {
+      continue;
+    }
+
+    // Track the newest occurrence of each event type independently.
+    // External (PKJS) plugins split by color so music/phone/calendar don't collide.
+    uint32_t bucket = (entry->source == EVENT_SOURCE_EXTERNAL)
+      ? (16u + (entry->color & 0x0Fu))
+      : (entry->source & 0x0Fu);
+    uint32_t bit = 1u << bucket;
+    bool is_superseded = (seen_bucket_mask & bit) != 0;
+    seen_bucket_mask |= bit;
+
+    if (s_marquee_age >= 0 && age == (size_t)s_marquee_age) {
+      continue;
+    }
+
+    int16_t y = base_y + (int16_t)(age * s_line_height);
+    if (y >= bounds.origin.y + bounds.size.h) {
+      break;
+    }
+    if (y + s_line_box_height < bounds.origin.y) {
+      continue;
+    }
+
+    EventColor effective_color = is_superseded ? EVENT_COLOR_MUTED : (EventColor)entry->color;
+    graphics_context_set_text_color(ctx, color_for_event(effective_color));
+    graphics_draw_text(
+      ctx,
+      entry->text,
+      font_for_text(entry->text),
+      GRect(bounds.origin.x + H_PAD, y, text_width, s_line_box_height),
+      GTextOverflowModeTrailingEllipsis,
+      GTextAlignmentLeft,
+      NULL
+    );
+  }
+
+  // Static block cursor after the last visible entry (zero timer / battery cost).
+  int16_t cursor_y = base_y + (int16_t)(count * s_line_height) + 2;
+  if (cursor_y + s_line_height <= bounds.origin.y + bounds.size.h) {
+    graphics_context_set_fill_color(ctx, color_for_event(EVENT_COLOR_GOOD));
+    graphics_fill_rect(ctx, GRect(bounds.origin.x + H_PAD, cursor_y, 6, s_line_height - 4), 0, GCornerNone);
+  }
+}
+
+#if PBL_API_EXISTS(unobstructed_area_service_subscribe)
+static void unobstructed_change(AnimationProgress progress, void *context) {
+  (void)progress;
+  (void)context;
+  marquee_stop();
+  if (s_events_layer != NULL) {
+    layer_mark_dirty(s_events_layer);
+  }
+}
+#endif
+
+/************************** Animation & Queue ************************/
+
+static void start_next_animation(void);
+
+static void anim_update(Animation *animation, const AnimationProgress progress) {
+  (void)animation;
+  int32_t remaining = ANIMATION_NORMALIZED_MAX - (int32_t)progress;
+  s_scroll_offset = (int16_t)(-(remaining * s_line_height) / ANIMATION_NORMALIZED_MAX);
+  layer_mark_dirty(s_events_layer);
+}
+
+static void anim_stopped(Animation *animation, bool finished, void *context) {
+  (void)animation;
+  (void)context;
+  s_anim = NULL;
+  s_scroll_offset = 0;
+  layer_mark_dirty(s_events_layer);
+
+  if (finished && event_log_has_pending(&s_log)) {
+    start_next_animation();
+  }
+}
+
+static void start_next_animation(void) {
+  if (s_anim != NULL) {
+    return;
+  }
+  if (!event_log_pop_to_history(&s_log, NULL)) {
+    return;
+  }
+
+  if (s_marquee_age >= 0) {
+    marquee_stop();
+  }
+  s_scroll_offset = -s_line_height;
+  layer_mark_dirty(s_events_layer);
+
+  s_anim_impl.update = anim_update;
+  s_anim = animation_create();
+  animation_set_duration(s_anim, ANIMATION_DURATION_MS);
+  animation_set_curve(s_anim, AnimationCurveEaseOut);
+  animation_set_implementation(s_anim, &s_anim_impl);
+  animation_set_handlers(s_anim, (AnimationHandlers){
+    .stopped = anim_stopped,
+  }, NULL);
+  animation_schedule(s_anim);
+}
+
+static void on_plugin_event(EventSource source, EventColor color, const char *text) {
+  // Keep top bar battery/BT status in sync immediately.
+  if ((source == EVENT_SOURCE_BATTERY || source == EVENT_SOURCE_BLUETOOTH) &&
+      s_header_layer != NULL) {
+    layer_mark_dirty(s_header_layer);
+  }
+  // Keep Auto theme in sync with the clock on every time event.
+  if (source == EVENT_SOURCE_TIME && s_config.theme_mode == THEME_AUTO) {
+    bool was_dark = s_is_dark;
+    refresh_theme();
+    if (s_is_dark != was_dark && s_window != NULL) {
+      window_set_background_color(s_window, bg_color());
+      if (s_events_layer != NULL) {
+        layer_mark_dirty(s_events_layer);
+      }
+    }
+  }
+  if (text == NULL) {
+    return;
+  }
+  const EventEntry *prev = event_log_last_from_source(&s_log, source);
+  if (prev != NULL && strncmp(prev->text, text, EVENT_MAX_LEN - 1) == 0) {
+    return;
+  }
+  event_log_enqueue(&s_log, source, color, text);
+  if (s_events_layer != NULL) {
+    start_next_animation();
+  }
+}
+
+/************************** AppMessage *******************************/
+
+static bool read_bool_tuple(DictionaryIterator *iter, uint32_t key, bool *target) {
+  Tuple *t = dict_find(iter, key);
+  if (t == NULL) {
+    return false;
+  }
+  *target = (t->value->int32 != 0);
+  return true;
+}
+
+static void apply_config_message(DictionaryIterator *iter) {
+  bool changed = false;
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_VIBRATE_BT, &s_config.vibrate_on_bt);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_TIME, &s_config.enable_time);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_QUIET, &s_config.enable_quiet_time);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_BT, &s_config.enable_bluetooth);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_BATT, &s_config.enable_battery);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_FOCUS, &s_config.enable_focus);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_HEALTH, &s_config.enable_health);
+
+  Tuple *theme_mode = dict_find(iter, MESSAGE_KEY_CFG_THEME_MODE);
+  if (theme_mode != NULL) {
+    s_config.theme_mode = (uint8_t)theme_mode->value->int32;
+    changed = true;
+  }
+
+  Tuple *dark_start = dict_find(iter, MESSAGE_KEY_CFG_DARK_START);
+  if (dark_start != NULL) {
+    s_config.dark_start_hour = (uint8_t)dark_start->value->int32;
+    changed = true;
+  }
+
+  Tuple *light_start = dict_find(iter, MESSAGE_KEY_CFG_LIGHT_START);
+  if (light_start != NULL) {
+    s_config.light_start_hour = (uint8_t)light_start->value->int32;
+    changed = true;
+  }
+
+  Tuple *font_size = dict_find(iter, MESSAGE_KEY_CFG_FONT_SIZE);
+  if (font_size != NULL) {
+    s_config.font_size = (uint8_t)font_size->value->int32;
+    changed = true;
+  }
+
+  Tuple *time_mode = dict_find(iter, MESSAGE_KEY_CFG_TIME_MODE);
+  if (time_mode != NULL) {
+    s_config.time_mode = (uint8_t)time_mode->value->int32;
+    changed = true;
+  }
+
+  Tuple *time_interval = dict_find(iter, MESSAGE_KEY_CFG_TIME_INTERVAL);
+  if (time_interval != NULL) {
+    s_config.time_interval = (uint8_t)time_interval->value->int32;
+    changed = true;
+  }
+
+  if (changed) {
+    app_config_sanitize(&s_config);
+    config_save();
+    marquee_stop();
+    refresh_theme();
+    apply_font_size();
+    plugins_apply_config(&s_config);
+    window_set_background_color(s_window, bg_color());
+    if (s_events_layer != NULL) {
+      layer_mark_dirty(s_events_layer);
+    }
+    if (s_header_layer != NULL) {
+      layer_mark_dirty(s_header_layer);
+    }
+  }
+}
+
+static void inbox_received_callback(DictionaryIterator *iter, void *context) {
+  (void)context;
+  apply_config_message(iter);
+  plugins_handle_message(iter);
+}
+
+static void inbox_dropped_callback(AppMessageResult reason, void *context) {
+  (void)context;
+  APP_LOG(APP_LOG_LEVEL_WARNING, "AppMessage inbox dropped: %d", (int)reason);
+}
+
+static void outbox_failed_callback(DictionaryIterator *failed, AppMessageResult reason, void *context) {
+  (void)failed;
+  (void)context;
+  APP_LOG(APP_LOG_LEVEL_WARNING, "AppMessage outbox failed: %d", (int)reason);
+}
+
+/************************** Window Lifecycle *************************/
+
+static void window_load(Window *window) {
+  Layer *root_layer = window_get_root_layer(window);
+  GRect bounds = layer_get_bounds(root_layer);
+
+  config_load();
+  refresh_theme();
+  window_set_background_color(window, bg_color());
+
+  s_custom_font_small = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_12));
+  s_custom_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_15));
+#if defined(PBL_PLATFORM_EMERY)
+  s_header_font = fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
+#else
+  s_header_font = fonts_get_system_font(FONT_KEY_LECO_20_BOLD_NUMBERS);
+#endif
+  s_header_meta_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  apply_font_size();
+
+  GRect header_bounds = GRect(0, 0, bounds.size.w, HEADER_HEIGHT);
+  s_header_layer = layer_create(header_bounds);
+  layer_set_update_proc(s_header_layer, header_layer_update);
+  layer_add_child(root_layer, s_header_layer);
+
+  GRect events_bounds = GRect(0, HEADER_HEIGHT, bounds.size.w, bounds.size.h - HEADER_HEIGHT);
+  s_events_layer = layer_create(events_bounds);
+  layer_set_update_proc(s_events_layer, events_layer_update);
+  layer_add_child(root_layer, s_events_layer);
+
+  s_marquee_layer = layer_create(GRect(H_PAD, events_bounds.size.h - BOTTOM_PAD - s_line_box_height,
+                                       events_bounds.size.w - (2 * H_PAD), s_line_box_height));
+  layer_set_update_proc(s_marquee_layer, marquee_layer_update);
+  layer_set_hidden(s_marquee_layer, true);
+  layer_add_child(s_events_layer, s_marquee_layer);
+
+#if PBL_API_EXISTS(unobstructed_area_service_subscribe)
+  unobstructed_area_service_subscribe((UnobstructedAreaHandlers){
+    .change = unobstructed_change,
+  }, NULL);
+#endif
+
+  accel_tap_service_subscribe(tap_handler);
+
+  event_log_init(&s_log);
+  history_load();
+  layer_mark_dirty(s_header_layer);
+  layer_mark_dirty(s_events_layer);
+
+  app_message_register_inbox_received(inbox_received_callback);
+  app_message_register_inbox_dropped(inbox_dropped_callback);
+  app_message_register_outbox_failed(outbox_failed_callback);
+  app_message_open(APPMESSAGE_INBOX_SIZE, APPMESSAGE_OUTBOX_SIZE);
+
+  plugins_init(on_plugin_event, &s_config);
+  header_timer_schedule();
+
+  // Scroll the newest overflowing line once shortly after opening.
+  s_marquee_timer = app_timer_register(500, marquee_auto_start, NULL);
+}
+
+static void window_unload(Window *window) {
+  (void)window;
+  plugins_deinit();
+  accel_tap_service_unsubscribe();
+  app_message_deregister_callbacks();
+
+#if PBL_API_EXISTS(unobstructed_area_service_unsubscribe)
+  unobstructed_area_service_unsubscribe();
+#endif
+
+  marquee_stop();
+  header_timer_stop();
+
+  if (s_anim != NULL) {
+    animation_unschedule(s_anim);
+    s_anim = NULL;
+  }
+
+  config_save();
+  history_save();
+
+  layer_destroy(s_marquee_layer);
+  s_marquee_layer = NULL;
+
+  layer_destroy(s_events_layer);
+  s_events_layer = NULL;
+
+  layer_destroy(s_header_layer);
+  s_header_layer = NULL;
+
+  fonts_unload_custom_font(s_custom_font_small);
+  s_custom_font_small = NULL;
+  fonts_unload_custom_font(s_custom_font);
+  s_custom_font = NULL;
+  s_font = NULL;
+}
+
+/************************** App Lifecycle ****************************/
+
+static void init(void) {
+  s_window = window_create();
+  window_set_window_handlers(s_window, (WindowHandlers){
+    .load = window_load,
+    .unload = window_unload,
+  });
+  window_stack_push(s_window, true);
+}
+
+static void deinit(void) {
+  window_destroy(s_window);
+}
+
+int main(void) {
+  init();
+  app_event_loop();
+  deinit();
+}
