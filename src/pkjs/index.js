@@ -30,6 +30,9 @@ var PLUGIN_KEYS = {
 };
 
 var MAX_CUSTOM_PLUGINS = 10;
+var MAX_EVENT_BYTES = 95; // Matches EVENT_MAX_LEN - 1 in src/c/event_log.h
+var MAX_SEND_RETRIES = 2;
+var SEND_RETRY_DELAY_MS = 250;
 
 // Matches EventColor enum in src/c/event_log.h
 var COLOR = {
@@ -119,11 +122,93 @@ function pickWatchSettings(settings) {
   return out;
 }
 
+var sendQueue = [];
+var sendInFlight = false;
+var sendRetryTimer = null;
+
+function pumpSendQueue() {
+  if (sendInFlight || sendRetryTimer !== null || !sendQueue.length) {
+    return;
+  }
+  sendInFlight = true;
+  var item = sendQueue.shift();
+
+  function done() {
+    sendInFlight = false;
+    pumpSendQueue();
+  }
+
+  try {
+    Pebble.sendAppMessage(
+      item.payload,
+      done,
+      function (err) {
+        if (item.retries < MAX_SEND_RETRIES) {
+          item.retries += 1;
+          sendQueue.unshift(item);
+          sendInFlight = false;
+          sendRetryTimer = setTimeout(function () {
+            sendRetryTimer = null;
+            pumpSendQueue();
+          }, SEND_RETRY_DELAY_MS);
+          return;
+        }
+        console.log(item.label + ' failed: ' + JSON.stringify(err));
+        done();
+      }
+    );
+  } catch (e) {
+    console.log(item.label + ' threw: ' + e);
+    done();
+  }
+}
+
+function enqueueMessage(payload, label) {
+  sendQueue.push({
+    payload: payload,
+    label: label || 'sendAppMessage',
+    retries: 0
+  });
+  pumpSendQueue();
+}
+
+function truncateUtf8(str, maxBytes) {
+  var out = '';
+  var bytes = 0;
+  for (var i = 0; i < str.length; i++) {
+    var code = str.charCodeAt(i);
+    var charLen;
+    var step = 1;
+    if (code <= 0x7f) {
+      charLen = 1;
+    } else if (code <= 0x7ff) {
+      charLen = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      var next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        charLen = 4;
+        step = 2;
+      } else {
+        charLen = 3;
+      }
+    } else {
+      charLen = 3;
+    }
+    if (bytes + charLen > maxBytes) {
+      break;
+    }
+    out += str.slice(i, i + step);
+    bytes += charLen;
+    i += step - 1;
+  }
+  return out;
+}
+
 /**
  * Push a custom event line to the watch.
  */
 function pushEvent(text, color) {
-  var line = String(text || '').trim();
+  var line = truncateUtf8(String(text || '').trim(), MAX_EVENT_BYTES);
   if (!line) {
     return;
   }
@@ -133,13 +218,7 @@ function pushEvent(text, color) {
   if (typeof color === 'number') {
     payload.EVENT_COLOR = color;
   }
-  Pebble.sendAppMessage(
-    payload,
-    function () {},
-    function (err) {
-      console.log('pushEvent failed: ' + JSON.stringify(err));
-    }
-  );
+  enqueueMessage(payload, 'pushEvent');
 }
 
 /******************* Pebble 2.0+ Plugin Consumer *********************/
@@ -261,17 +340,24 @@ function stopPluginSub(sourceKey) {
     }
     delete activeSubs[sourceKey];
   }
+  delete lastValues[sourceKey];
 }
 
 function buildCustomSources(customList) {
   var out = [];
+  var seenKeys = {};
   for (var i = 0; i < customList.length; i++) {
     (function (cfg) {
       var props = cfg.prop
         ? cfg.prop.split(',').map(function (p) { return p.trim(); }).filter(Boolean)
         : [];
+      var baseKey = 'custom:' + cfg.category + '/' + cfg.item + ':' + props.join(',') +
+        ':' + cfg.color + ':' + (cfg.prefix || '');
+      var count = seenKeys[baseKey] || 0;
+      seenKeys[baseKey] = count + 1;
+      var key = count ? (baseKey + '#' + count) : baseKey;
       var src = {
-        key: 'custom:' + cfg.category + '/' + cfg.item + ':' + props.join(','),
+        key: key,
         category: cfg.category,
         item: cfg.item,
         color: cfg.color,
@@ -388,6 +474,7 @@ function buildConfigUrl(settings) {
     'h2{font-size:14px;text-transform:uppercase;color:#999;margin:18px 0 8px;}',
     'label{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #222;}',
     '.note{font-size:12px;color:#888;margin:4px 0 8px;}',
+    '.err{font-size:12px;color:#f88;margin:6px 0 0;}',
     '.hidden{display:none;}',
     '.custom-item{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;padding:8px;margin:8px 0;}',
     '.custom-item input,.custom-item select{width:100%;box-sizing:border-box;margin:4px 0;background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;}',
@@ -395,6 +482,7 @@ function buildConfigUrl(settings) {
     '.btn-del{margin-top:4px;padding:6px;font-size:12px;background:#3a1d1d;color:#f88;border:1px solid #522;border-radius:4px;width:100%;}',
     'select{background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;}',
     'button{margin-top:20px;width:100%;padding:12px;font-size:16px;background:#3aa0ff;color:#fff;border:0;border-radius:6px;}',
+    'button:disabled{opacity:0.45;}',
     '</style></head><body>',
     '<h1>Tail</h1>',
     '<h2>Display</h2>',
@@ -405,6 +493,7 @@ function buildConfigUrl(settings) {
     '</select></label>',
     '<label id="ROW_DARK_START">Dark starts (Auto) <select id="CFG_DARK_START">' + hourOptions(settings.CFG_DARK_START) + '</select></label>',
     '<label id="ROW_LIGHT_START">Light starts (Auto) <select id="CFG_LIGHT_START">' + hourOptions(settings.CFG_LIGHT_START) + '</select></label>',
+    '<p id="AUTO_ERR" class="err hidden">Dark and light start hours must be different.</p>',
     '<label>Text size <select id="CFG_FONT_SIZE">',
     '<option value="0"' + (settings.CFG_FONT_SIZE === 0 ? ' selected' : '') + '>Small (Lucida 12)</option>',
     '<option value="1"' + (settings.CFG_FONT_SIZE === 1 ? ' selected' : '') + '>Normal (Lucida 15)</option>',
@@ -464,17 +553,26 @@ function buildConfigUrl(settings) {
     '})(i,customList[i]);}}',
     'document.getElementById("add-custom").addEventListener("click",function(){if(customList.length>=10)return;customList.push({category:"",item:"",prop:"",prefix:"",color:7});renderCustom();});',
     'renderCustom();',
+    'function autoThemeInvalid(){',
+    'return document.getElementById("CFG_THEME_MODE").value==="2"&&document.getElementById("CFG_DARK_START").value===document.getElementById("CFG_LIGHT_START").value;',
+    '}',
     'function syncRows(){',
     'var isAuto=document.getElementById("CFG_THEME_MODE").value==="2";',
     'document.getElementById("ROW_DARK_START").classList.toggle("hidden",!isAuto);',
     'document.getElementById("ROW_LIGHT_START").classList.toggle("hidden",!isAuto);',
+    'var badAuto=autoThemeInvalid();',
+    'document.getElementById("AUTO_ERR").classList.toggle("hidden",!badAuto);',
+    'document.getElementById("save").disabled=badAuto;',
     'var timeOn=document.getElementById("CFG_ENABLE_TIME").checked;',
     'document.getElementById("ROW_TIME_INTERVAL").classList.toggle("hidden",!timeOn);',
     '}',
     'document.getElementById("CFG_THEME_MODE").addEventListener("change",syncRows);',
+    'document.getElementById("CFG_DARK_START").addEventListener("change",syncRows);',
+    'document.getElementById("CFG_LIGHT_START").addEventListener("change",syncRows);',
     'document.getElementById("CFG_ENABLE_TIME").addEventListener("change",syncRows);',
     'syncRows();',
     'document.getElementById("save").addEventListener("click",function(){',
+    'if(autoThemeInvalid()){return;}',
     'var ids=["CFG_VIBRATE_BT","CFG_AUTO_MARQUEE","CFG_SLIDE_ANIM","CFG_ENABLE_TIME","CFG_ENABLE_QUIET","CFG_ENABLE_BT","CFG_ENABLE_BATT","CFG_ENABLE_FOCUS","CFG_ENABLE_HEALTH","PLG_MUSIC","PLG_PHONE_STATE","PLG_CALENDAR"];',
     'var cfg={};',
     'for(var i=0;i<ids.length;i++){cfg[ids[i]]=document.getElementById(ids[i]).checked?1:0;}',
@@ -518,13 +616,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
 
     syncPluginSubscriptions(current);
 
-    Pebble.sendAppMessage(
-      pickWatchSettings(current),
-      function () {},
-      function (err) {
-        console.log('Failed to send config: ' + JSON.stringify(err));
-      }
-    );
+    enqueueMessage(pickWatchSettings(current), 'sendConfig');
   } catch (err) {
     console.log('Failed to parse config response: ' + err);
   }

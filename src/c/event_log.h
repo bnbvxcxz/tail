@@ -6,7 +6,13 @@
 
 #define EVENT_MAX_LEN 96
 #define EVENT_HISTORY_CAPACITY 20
-#define EVENT_QUEUE_CAPACITY 16
+#if defined(PBL_PLATFORM_APLITE)
+  #define EVENT_QUEUE_CAPACITY 8
+#else
+  #define EVENT_QUEUE_CAPACITY 16
+#endif
+
+#define EVENT_FLAG_NON_ASCII (1u << 0)
 
 typedef enum {
   EVENT_SOURCE_SYSTEM = 0,
@@ -34,6 +40,7 @@ typedef struct {
   char text[EVENT_MAX_LEN];
   uint8_t source;
   uint8_t color;
+  uint8_t flags;
 } EventEntry;
 
 typedef struct {

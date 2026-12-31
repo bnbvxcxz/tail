@@ -3,14 +3,28 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool text_has_non_ascii(const char *text) {
+  if (text == NULL) {
+    return false;
+  }
+  for (const unsigned char *p = (const unsigned char *)text; *p != '\0'; p++) {
+    if (*p >= 0x80u) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void copy_entry(EventEntry *dst, EventSource source, EventColor color, const char *text) {
   dst->source = (uint8_t)source;
   dst->color = (uint8_t)color;
   if (text == NULL) {
     dst->text[0] = '\0';
+    dst->flags = 0;
     return;
   }
   snprintf(dst->text, EVENT_MAX_LEN, "%s", text);
+  dst->flags = text_has_non_ascii(dst->text) ? EVENT_FLAG_NON_ASCII : 0;
 }
 
 void event_log_init(EventLog *log) {

@@ -287,8 +287,25 @@ static bool external_plugin_message(DictionaryIterator *iter, EventEmitFn emit) 
 
   EventColor color = EVENT_COLOR_ACCENT;
   Tuple *color_tuple = dict_find(iter, MESSAGE_KEY_EVENT_COLOR);
-  if (color_tuple != NULL && color_tuple->type == TUPLE_INT) {
-    int32_t c = color_tuple->value->int32;
+  if (color_tuple != NULL) {
+    int32_t c = -1;
+    if (color_tuple->type == TUPLE_INT) {
+      if (color_tuple->length == 1) {
+        c = color_tuple->value->int8;
+      } else if (color_tuple->length == 2) {
+        c = color_tuple->value->int16;
+      } else if (color_tuple->length == 4) {
+        c = color_tuple->value->int32;
+      }
+    } else if (color_tuple->type == TUPLE_UINT) {
+      if (color_tuple->length == 1) {
+        c = (int32_t)color_tuple->value->uint8;
+      } else if (color_tuple->length == 2) {
+        c = (int32_t)color_tuple->value->uint16;
+      } else if (color_tuple->length == 4) {
+        c = (int32_t)color_tuple->value->uint32;
+      }
+    }
     if (c >= EVENT_COLOR_DEFAULT && c <= EVENT_COLOR_ACCENT) {
       color = (EventColor)c;
     }
