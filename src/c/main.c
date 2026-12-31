@@ -670,10 +670,53 @@ static void unobstructed_change(AnimationProgress progress, void *context) {
 
 static void start_next_animation(void);
 
+static uint32_t entry_bucket(const EventEntry *entry) {
+  return (entry->source == EVENT_SOURCE_EXTERNAL)
+    ? (16u + (entry->color & 0x0Fu))
+    : (entry->source & 0x0Fu);
+}
+
+static void marquee_sync_position(void) {
+  if (s_marquee_age < 0 || s_events_layer == NULL || s_marquee_layer == NULL) {
+    return;
+  }
+#if PBL_API_EXISTS(layer_get_unobstructed_bounds)
+  GRect bounds = layer_get_unobstructed_bounds(s_events_layer);
+#else
+  GRect bounds = layer_get_bounds(s_events_layer);
+#endif
+  int16_t view_w = bounds.size.w - (2 * H_PAD);
+  int16_t base_y = bounds.origin.y + TOP_PAD + s_scroll_offset;
+  int16_t y = base_y + (int16_t)(s_marquee_age * s_line_height);
+  if (y + s_line_box_height < bounds.origin.y || y >= bounds.origin.y + bounds.size.h || view_w <= 0) {
+    marquee_stop();
+    return;
+  }
+  layer_set_frame(s_marquee_layer, GRect(bounds.origin.x + H_PAD, y, view_w, s_line_box_height));
+}
+
+static void marquee_on_entry_pushed(const EventEntry *pushed) {
+  if (s_marquee_age < 0) {
+    return;
+  }
+  int next_age = s_marquee_age + 1;
+  if (next_age >= EVENT_HISTORY_CAPACITY) {
+    marquee_stop();
+    return;
+  }
+  const EventEntry *cur = event_log_get_history(&s_log, (size_t)next_age);
+  if (cur == NULL || entry_bucket(pushed) == entry_bucket(cur)) {
+    marquee_stop();
+    return;
+  }
+  s_marquee_age = next_age;
+}
+
 static void anim_update(Animation *animation, const AnimationProgress progress) {
   (void)animation;
   int32_t remaining = ANIMATION_NORMALIZED_MAX - (int32_t)progress;
   s_scroll_offset = (int16_t)(-(remaining * s_line_height) / ANIMATION_NORMALIZED_MAX);
+  marquee_sync_position();
   layer_mark_dirty(s_events_layer);
 }
 
@@ -682,6 +725,7 @@ static void anim_stopped(Animation *animation, bool finished, void *context) {
   (void)context;
   s_anim = NULL;
   s_scroll_offset = 0;
+  marquee_sync_position();
   layer_mark_dirty(s_events_layer);
 
   if (finished && event_log_has_pending(&s_log)) {
@@ -695,28 +739,28 @@ static void start_next_animation(void) {
   }
   if (!s_config.slide_animation) {
     bool added = false;
-    while (event_log_pop_to_history(&s_log, NULL)) {
+    EventEntry pushed;
+    while (event_log_pop_to_history(&s_log, &pushed)) {
       added = true;
+      marquee_on_entry_pushed(&pushed);
     }
     if (added) {
       s_history_dirty = true;
-      if (s_marquee_age >= 0) {
-        marquee_stop();
-      }
       s_scroll_offset = 0;
+      marquee_sync_position();
       layer_mark_dirty(s_events_layer);
     }
     return;
   }
-  if (!event_log_pop_to_history(&s_log, NULL)) {
+  EventEntry pushed;
+  if (!event_log_pop_to_history(&s_log, &pushed)) {
     return;
   }
   s_history_dirty = true;
+  marquee_on_entry_pushed(&pushed);
 
-  if (s_marquee_age >= 0) {
-    marquee_stop();
-  }
   s_scroll_offset = -s_line_height;
+  marquee_sync_position();
   layer_mark_dirty(s_events_layer);
 
   s_anim_impl.update = anim_update;
