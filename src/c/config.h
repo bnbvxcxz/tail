@@ -19,8 +19,8 @@ typedef enum {
 } ThemeMode;
 
 typedef enum {
-  FONT_SIZE_SMALL = 0,  // Gothic 14
-  FONT_SIZE_NORMAL = 1, // Gothic 14 Bold
+  FONT_SIZE_SMALL = 0,  // Custom Terminus 12
+  FONT_SIZE_NORMAL = 1, // Custom Terminus 15
   FONT_SIZE_LARGE = 2,  // Gothic 18
   FONT_SIZE_XL = 3,     // Gothic 24
 } FontSizeMode;
