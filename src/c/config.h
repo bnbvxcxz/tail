@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_CONFIG_MAGIC 0x45434647UL // 'ECFG'
-#define APP_CONFIG_VERSION 5
+#define APP_CONFIG_VERSION 6
 
 typedef enum {
   TIME_MODE_SYSTEM = 0,
@@ -33,6 +33,8 @@ typedef struct {
   uint8_t light_start_hour; // 0..23 (for THEME_AUTO)
   uint8_t font_size;        // FontSizeMode
   bool vibrate_on_bt;
+  bool auto_marquee;
+  bool slide_animation;
   uint8_t time_mode;        // TimeFormatMode
   uint8_t time_interval;    // 1, 5, 15, 30
   bool enable_time;

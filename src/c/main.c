@@ -67,6 +67,7 @@ static int16_t s_line_box_height = NORMAL_LINE_BOX_HEIGHT;
 static bool s_is_dark = true;
 static bool s_visible = false;
 static bool s_tap_subscribed = false;
+static bool s_history_dirty = false;
 static EventLog s_log;
 static AppConfig s_config;
 
@@ -255,6 +256,7 @@ static void history_save(void) {
       persist_write_data(chunk_key++, chunk, n * sizeof(EventEntry));
     }
   }
+  s_history_dirty = false;
 }
 
 static void history_load(void) {
@@ -691,9 +693,25 @@ static void start_next_animation(void) {
   if (s_anim != NULL) {
     return;
   }
+  if (!s_config.slide_animation) {
+    bool added = false;
+    while (event_log_pop_to_history(&s_log, NULL)) {
+      added = true;
+    }
+    if (added) {
+      s_history_dirty = true;
+      if (s_marquee_age >= 0) {
+        marquee_stop();
+      }
+      s_scroll_offset = 0;
+      layer_mark_dirty(s_events_layer);
+    }
+    return;
+  }
   if (!event_log_pop_to_history(&s_log, NULL)) {
     return;
   }
+  s_history_dirty = true;
 
   if (s_marquee_age >= 0) {
     marquee_stop();
@@ -768,6 +786,8 @@ static bool read_bool_tuple(DictionaryIterator *iter, uint32_t key, bool *target
 static void apply_config_message(DictionaryIterator *iter) {
   bool changed = false;
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_VIBRATE_BT, &s_config.vibrate_on_bt);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_AUTO_MARQUEE, &s_config.auto_marquee);
+  changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_SLIDE_ANIM, &s_config.slide_animation);
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_TIME, &s_config.enable_time);
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_QUIET, &s_config.enable_quiet_time);
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_BT, &s_config.enable_bluetooth);
@@ -940,6 +960,7 @@ static void window_load(Window *window) {
 
   event_log_init(&s_log);
   history_load();
+  s_history_dirty = false;
   layer_mark_dirty(s_header_layer);
   layer_mark_dirty(s_events_layer);
 
@@ -958,8 +979,10 @@ static void window_load(Window *window) {
     .did_focus = did_focus_handler,
   });
 
-  // Scroll the newest overflowing line once shortly after opening.
-  s_marquee_timer = app_timer_register(500, marquee_auto_start, NULL);
+  // Optionally scroll the newest overflowing line once shortly after opening.
+  if (s_config.auto_marquee) {
+    s_marquee_timer = app_timer_register(500, marquee_auto_start, NULL);
+  }
 }
 
 static void window_unload(Window *window) {
@@ -981,7 +1004,9 @@ static void window_unload(Window *window) {
     s_anim = NULL;
   }
 
-  history_save();
+  if (s_history_dirty) {
+    history_save();
+  }
 
   layer_destroy(s_marquee_layer);
   s_marquee_layer = NULL;

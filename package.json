@@ -45,7 +45,9 @@
       "CFG_THEME_MODE": 20,
       "CFG_DARK_START": 21,
       "CFG_LIGHT_START": 22,
-      "CFG_FONT_SIZE": 23
+      "CFG_FONT_SIZE": 23,
+      "CFG_AUTO_MARQUEE": 24,
+      "CFG_SLIDE_ANIM": 25
     },
     "enableMultiJS": true,
     "displayName": "Tail",
@@ -65,5 +67,5 @@
       "configurable"
     ]
   },
-  "name": "events"
+  "name": "tail"
 }

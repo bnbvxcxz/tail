@@ -1,17 +1,18 @@
-# Events
+# Tail
 
-A rewritten, Pebble Time 2–friendly version of the **Events** watchface originally created by **Chris Lewis (C-D-Lewis)**:
+A terminal-style Pebble watchface inspired by `tail -f`, built on the same plugin/event-log core as [Events](https://github.com/bnbvxcxz/events) (originally created by **Chris Lewis (C-D-Lewis)**).
 
-- Original repository: <https://github.com/C-D-Lewis/pebble-dev/tree/master/watchfaces/events>
+- Original Events repository: <https://github.com/C-D-Lewis/pebble-dev/tree/master/watchfaces/events>
 
-## What's new in the rewrite
+## Features
 
-- **Full-width dynamic layout** for `aplite`, `basalt`, `chalk`, `diorite`, and `emery` (Pebble Time 2), plus Timeline Quick View support via `unobstructed_area_service`.
-- **Zero-malloc ring buffer & FIFO animation queue** (`src/c/event_log.{h,c}`) with chunked persistence across reloads and deduplication of unchanged state.
-- **Modular on-watch plugin registry** (`src/c/plugins.{h,c}`) with built-in sources: `time` (configurable 12h/24h and interval), `quiet_time`, `bluetooth`, `battery`, `focus` (off by default), and `health` step milestones (`PBL_HEALTH`).
+- **Pinned header bar** with clock (LECO font), cached battery %, Bluetooth status dot, and subtle `$ tail -f` prompt.
+- **Newest-at-top log stream** with short prefixes (`qt`, `bt`, `bat`, `stp`, `mus`, `phn`, `cal`) and a static block cursor (zero blink timer).
+- **Multi-platform layout** for `aplite`, `basalt`, `chalk`, `diorite`, and `emery` (Pebble Time 2), plus Timeline Quick View support via `unobstructed_area_service`.
+- **Zero-malloc ring buffer & FIFO animation queue** (`src/c/event_log.{h,c}`) with chunked persistence written only when history changes.
+- **Modular on-watch plugin registry** (`src/c/plugins.{h,c}`) with dynamic service subscriptions: `time` (off by default), `quiet_time`, `bluetooth`, `battery` (off by default in the log), `focus` (off by default), and `health` step milestones via `HealthEventSignificantUpdate`.
 - **Pebble 2.0+ Plugin Preview integration** (`src/pkjs/index.js`) for `music/track`, `phone/phone_state`, and optional `calendar/event`, using `Pebble.subscribeToSource()`.
-- **Per-type dimming & active-only marquee**: the latest entry of each type stays bright while older superseded entries dim to `GColorDarkGray` on color displays. Wrist flick / firm tap (and once on open) runs a one-shot marquee on the latest active overflowing line.
-- **Display settings** via PebbleKit JS config page: Dark / Light / Auto (scheduled) theme, text size (`Small` Gothic 14, `Normal` Lucida 15, `Large` Gothic 18, `XL` Gothic 24), time format & interval, vibration toggle, and individual source toggles.
+- **Battery-light lifecycle**: pauses timers, tap service, marquee, animations, and event ingestion when obscured/out of focus, with optional toggles for auto-marquee on open and slide animations.
 
 ## Building
 

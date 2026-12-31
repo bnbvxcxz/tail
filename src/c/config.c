@@ -11,6 +11,8 @@ void app_config_defaults(AppConfig *cfg) {
   cfg->light_start_hour = 7;
   cfg->font_size = FONT_SIZE_NORMAL;
   cfg->vibrate_on_bt = true;
+  cfg->auto_marquee = false;
+  cfg->slide_animation = true;
   cfg->time_mode = TIME_MODE_SYSTEM;
   cfg->time_interval = 1;
   cfg->enable_time = false;
