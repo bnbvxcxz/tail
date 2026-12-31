@@ -5,6 +5,29 @@
 
 static EventEmitFn s_emit = NULL;
 static const AppConfig *s_cfg = NULL;
+static PluginTickFn s_on_tick = NULL;
+static PluginBatteryFn s_on_battery = NULL;
+static PluginConnectionFn s_on_connection = NULL;
+static bool s_always_tick = false;
+static bool s_visible = false;
+
+static bool s_tick_subscribed = false;
+static bool s_bt_subscribed = false;
+static bool s_batt_subscribed = false;
+#if defined(PBL_HEALTH)
+static bool s_health_subscribed = false;
+#endif
+
+static bool s_bt_enabled = true;
+static bool s_batt_enabled = false;
+static bool s_focus_enabled = false;
+
+static void emit_if_visible(EventSource source, EventColor color, const char *text) {
+  if (!s_visible || s_emit == NULL) {
+    return;
+  }
+  s_emit(source, color, text);
+}
 
 /************************* Time Plugin *******************************/
 
@@ -53,6 +76,10 @@ static void quiet_time_plugin_init(EventEmitFn emit) {
   }
 }
 
+static void quiet_time_plugin_resume(void) {
+  s_last_quiet_time = quiet_time_is_active();
+}
+
 static void quiet_time_plugin_tick(struct tm *tick_time, TimeUnits units_changed, EventEmitFn emit) {
   (void)tick_time;
   (void)units_changed;
@@ -69,7 +96,12 @@ static bool s_last_connected = false;
 static bool s_bt_initialized = false;
 
 static void bt_handler(bool connected) {
-  if (s_emit == NULL) {
+  if (s_on_connection != NULL) {
+    s_on_connection(connected);
+  }
+  if (!s_bt_enabled || !s_visible || s_emit == NULL) {
+    s_last_connected = connected;
+    s_bt_initialized = true;
     return;
   }
   bool should_vibrate = (s_cfg == NULL || s_cfg->vibrate_on_bt);
@@ -87,18 +119,22 @@ static void bt_handler(bool connected) {
   }
 }
 
-static void bt_plugin_init(EventEmitFn emit) {
-  (void)emit;
-  s_bt_initialized = false;
-  s_last_connected = connection_service_peek_pebble_app_connection();
-  s_bt_initialized = true;
-  connection_service_subscribe((ConnectionHandlers){
-    .pebble_app_connection_handler = bt_handler
-  });
-}
-
-static void bt_plugin_deinit(void) {
-  connection_service_unsubscribe();
+static void sync_bt_subscription(bool need_sub) {
+  if (need_sub && !s_bt_subscribed) {
+    bool connected = connection_service_peek_pebble_app_connection();
+    s_last_connected = connected;
+    s_bt_initialized = true;
+    if (s_on_connection != NULL) {
+      s_on_connection(connected);
+    }
+    connection_service_subscribe((ConnectionHandlers){
+      .pebble_app_connection_handler = bt_handler
+    });
+    s_bt_subscribed = true;
+  } else if (!need_sub && s_bt_subscribed) {
+    connection_service_unsubscribe();
+    s_bt_subscribed = false;
+  }
 }
 
 /************************ Battery Plugin *****************************/
@@ -109,7 +145,14 @@ static bool s_last_plugged = false;
 static bool s_batt_initialized = false;
 
 static void emit_battery_state(BatteryChargeState charge) {
-  if (s_emit == NULL) {
+  if (s_on_battery != NULL) {
+    s_on_battery(charge);
+  }
+  if (!s_batt_enabled || !s_visible || s_emit == NULL) {
+    s_last_percent = charge.charge_percent;
+    s_last_charging = charge.is_charging;
+    s_last_plugged = charge.is_plugged;
+    s_batt_initialized = true;
     return;
   }
 
@@ -146,37 +189,26 @@ static void emit_battery_state(BatteryChargeState charge) {
   s_batt_initialized = true;
 }
 
-static void battery_plugin_init(EventEmitFn emit) {
-  (void)emit;
-  s_batt_initialized = false;
-  emit_battery_state(battery_state_service_peek());
-  battery_state_service_subscribe(emit_battery_state);
-}
-
-static void battery_plugin_deinit(void) {
-  battery_state_service_unsubscribe();
-}
-
-/************************* Focus Plugin ******************************/
-
-static void focus_handler(bool in_focus) {
-  if (s_emit == NULL) {
-    return;
+static void sync_batt_subscription(bool need_sub, bool emit_initial) {
+  if (need_sub && !s_batt_subscribed) {
+    BatteryChargeState charge = battery_state_service_peek();
+    if (s_on_battery != NULL) {
+      s_on_battery(charge);
+    }
+    if (emit_initial && s_batt_enabled && s_visible && !s_batt_initialized) {
+      emit_battery_state(charge);
+    } else {
+      s_last_percent = charge.charge_percent;
+      s_last_charging = charge.is_charging;
+      s_last_plugged = charge.is_plugged;
+      s_batt_initialized = true;
+    }
+    battery_state_service_subscribe(emit_battery_state);
+    s_batt_subscribed = true;
+  } else if (!need_sub && s_batt_subscribed) {
+    battery_state_service_unsubscribe();
+    s_batt_subscribed = false;
   }
-  s_emit(
-    EVENT_SOURCE_FOCUS,
-    EVENT_COLOR_MUTED,
-    in_focus ? "app in" : "app out"
-  );
-}
-
-static void focus_plugin_init(EventEmitFn emit) {
-  (void)emit;
-  app_focus_service_subscribe(focus_handler);
-}
-
-static void focus_plugin_deinit(void) {
-  app_focus_service_unsubscribe();
 }
 
 /************************ Health Plugin ******************************/
@@ -186,17 +218,23 @@ static void focus_plugin_deinit(void) {
 
 static int s_last_milestone = -1;
 
-static void check_step_milestone(EventEmitFn emit) {
+static int read_step_milestone(void) {
   HealthMetric metric = HealthMetricStepCount;
   time_t start = time_start_of_today();
   time_t end = time(NULL);
   HealthServiceAccessibilityMask mask = health_service_metric_accessible(metric, start, end);
   if (!(mask & HealthServiceAccessibilityMaskAvailable)) {
+    return -1;
+  }
+  int steps = (int)health_service_sum_today(metric);
+  return steps / HEALTH_STEP_MILESTONE;
+}
+
+static void check_step_milestone(EventEmitFn emit) {
+  int milestone = read_step_milestone();
+  if (milestone < 0) {
     return;
   }
-
-  int steps = (int)health_service_sum_today(metric);
-  int milestone = steps / HEALTH_STEP_MILESTONE;
 
   if (s_last_milestone < 0) {
     s_last_milestone = milestone;
@@ -214,16 +252,28 @@ static void check_step_milestone(EventEmitFn emit) {
   }
 }
 
-static void health_plugin_init(EventEmitFn emit) {
-  (void)emit;
-  s_last_milestone = -1;
-  check_step_milestone(emit);
+static void health_event_handler(HealthEventType event, void *context) {
+  (void)context;
+  if (!s_visible || s_emit == NULL) {
+    return;
+  }
+  if (event == HealthEventSignificantUpdate) {
+    check_step_milestone(emit_if_visible);
+  }
 }
 
-static void health_plugin_tick(struct tm *tick_time, TimeUnits units_changed, EventEmitFn emit) {
-  (void)tick_time;
-  (void)units_changed;
-  check_step_milestone(emit);
+static void sync_health_subscription(bool need_sub) {
+  if (need_sub && !s_health_subscribed) {
+    int milestone = read_step_milestone();
+    if (milestone >= 0) {
+      s_last_milestone = milestone;
+    }
+    health_service_events_subscribe(health_event_handler, NULL);
+    s_health_subscribed = true;
+  } else if (!need_sub && s_health_subscribed) {
+    health_service_events_unsubscribe();
+    s_health_subscribed = false;
+  }
 }
 #endif
 
@@ -255,39 +305,32 @@ static bool external_plugin_message(DictionaryIterator *iter, EventEmitFn emit) 
 static EventPlugin s_plugins[] = {
   {
     .id = "time",
-    .enabled = true,
+    .enabled = false,
     .tick = time_plugin_tick,
   },
   {
     .id = "quiet_time",
     .enabled = true,
     .init = quiet_time_plugin_init,
+    .resume = quiet_time_plugin_resume,
     .tick = quiet_time_plugin_tick,
   },
   {
     .id = "bluetooth",
     .enabled = true,
-    .init = bt_plugin_init,
-    .deinit = bt_plugin_deinit,
   },
   {
     .id = "battery",
-    .enabled = true,
-    .init = battery_plugin_init,
-    .deinit = battery_plugin_deinit,
+    .enabled = false,
   },
   {
     .id = "focus",
-    .enabled = true,
-    .init = focus_plugin_init,
-    .deinit = focus_plugin_deinit,
+    .enabled = false,
   },
 #if defined(PBL_HEALTH)
   {
     .id = "health",
     .enabled = true,
-    .init = health_plugin_init,
-    .tick = health_plugin_tick,
   },
 #endif
   {
@@ -299,14 +342,81 @@ static EventPlugin s_plugins[] = {
 
 static const size_t s_plugin_count = sizeof(s_plugins) / sizeof(s_plugins[0]);
 
+static bool is_plugin_enabled(const char *id) {
+  for (size_t i = 0; i < s_plugin_count; i++) {
+    if (strcmp(s_plugins[i].id, id) == 0) {
+      return s_plugins[i].enabled;
+    }
+  }
+  return false;
+}
+
 static void shared_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
-  if (s_emit == NULL) {
+  if (!s_visible || s_emit == NULL) {
     return;
+  }
+  if (s_on_tick != NULL) {
+    s_on_tick(tick_time, units_changed);
   }
   for (size_t i = 0; i < s_plugin_count; i++) {
     if (s_plugins[i].enabled && s_plugins[i].tick != NULL) {
-      s_plugins[i].tick(tick_time, units_changed, s_emit);
+      s_plugins[i].tick(tick_time, units_changed, emit_if_visible);
     }
+  }
+}
+
+static bool any_tick_needed(void) {
+  if (s_always_tick) {
+    return true;
+  }
+  for (size_t i = 0; i < s_plugin_count; i++) {
+    if (s_plugins[i].enabled && s_plugins[i].tick != NULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void sync_subscriptions(bool emit_initial) {
+  bool need_tick = s_visible && any_tick_needed();
+  if (need_tick && !s_tick_subscribed) {
+    tick_timer_service_subscribe(MINUTE_UNIT, shared_tick_handler);
+    s_tick_subscribed = true;
+  } else if (!need_tick && s_tick_subscribed) {
+    tick_timer_service_unsubscribe();
+    s_tick_subscribed = false;
+  }
+
+  s_bt_enabled = is_plugin_enabled("bluetooth");
+  s_batt_enabled = is_plugin_enabled("battery");
+  s_focus_enabled = is_plugin_enabled("focus");
+
+  sync_bt_subscription(s_visible && (s_bt_enabled || s_on_connection != NULL));
+  sync_batt_subscription(s_visible && (s_batt_enabled || s_on_battery != NULL), emit_initial);
+#if defined(PBL_HEALTH)
+  sync_health_subscription(s_visible && is_plugin_enabled("health"));
+#endif
+}
+
+void plugins_set_tick_hook(PluginTickFn on_tick) {
+  s_on_tick = on_tick;
+}
+
+void plugins_set_status_hooks(PluginBatteryFn on_battery, PluginConnectionFn on_connection) {
+  s_on_battery = on_battery;
+  s_on_connection = on_connection;
+  if (s_emit != NULL) {
+    sync_subscriptions(false);
+  }
+}
+
+void plugins_set_always_tick(bool always_tick) {
+  if (s_always_tick == always_tick) {
+    return;
+  }
+  s_always_tick = always_tick;
+  if (s_emit != NULL) {
+    sync_subscriptions(false);
   }
 }
 
@@ -321,21 +431,64 @@ void plugins_apply_config(const AppConfig *cfg) {
   plugins_set_enabled("battery", cfg->enable_battery);
   plugins_set_enabled("focus", cfg->enable_focus);
   plugins_set_enabled("health", cfg->enable_health);
+  if (s_emit != NULL) {
+    sync_subscriptions(false);
+  }
 }
 
 void plugins_init(EventEmitFn emit, const AppConfig *cfg) {
-  s_emit = emit;
+  s_emit = NULL;
+  s_visible = true;
+  s_bt_initialized = false;
+  s_batt_initialized = false;
+#if defined(PBL_HEALTH)
+  s_last_milestone = -1;
+#endif
   plugins_apply_config(cfg);
+  s_emit = emit;
   for (size_t i = 0; i < s_plugin_count; i++) {
     if (s_plugins[i].enabled && s_plugins[i].init != NULL) {
-      s_plugins[i].init(emit);
+      s_plugins[i].init(emit_if_visible);
     }
   }
-  tick_timer_service_subscribe(MINUTE_UNIT, shared_tick_handler);
+  sync_subscriptions(true);
+}
+
+void plugins_set_visible(bool visible) {
+  if (s_visible == visible || s_emit == NULL) {
+    return;
+  }
+  s_visible = visible;
+  if (visible) {
+    for (size_t i = 0; i < s_plugin_count; i++) {
+      if (s_plugins[i].enabled && s_plugins[i].resume != NULL) {
+        s_plugins[i].resume();
+      }
+    }
+  }
+  sync_subscriptions(false);
+}
+
+void plugins_notify_focus(bool in_focus) {
+  if (!s_focus_enabled || s_emit == NULL) {
+    return;
+  }
+  if (in_focus && s_visible) {
+    s_emit(EVENT_SOURCE_FOCUS, EVENT_COLOR_MUTED, "app in");
+  }
 }
 
 void plugins_deinit(void) {
-  tick_timer_service_unsubscribe();
+  s_visible = false;
+  if (s_tick_subscribed) {
+    tick_timer_service_unsubscribe();
+    s_tick_subscribed = false;
+  }
+  sync_bt_subscription(false);
+  sync_batt_subscription(false, false);
+#if defined(PBL_HEALTH)
+  sync_health_subscription(false);
+#endif
   for (size_t i = 0; i < s_plugin_count; i++) {
     if (s_plugins[i].deinit != NULL) {
       s_plugins[i].deinit();
@@ -343,15 +496,19 @@ void plugins_deinit(void) {
   }
   s_emit = NULL;
   s_cfg = NULL;
+  s_on_tick = NULL;
+  s_on_battery = NULL;
+  s_on_connection = NULL;
+  s_always_tick = false;
 }
 
 bool plugins_handle_message(DictionaryIterator *iter) {
-  if (s_emit == NULL) {
+  if (!s_visible || s_emit == NULL) {
     return false;
   }
   for (size_t i = 0; i < s_plugin_count; i++) {
     if (s_plugins[i].enabled && s_plugins[i].on_message != NULL) {
-      if (s_plugins[i].on_message(iter, s_emit)) {
+      if (s_plugins[i].on_message(iter, emit_if_visible)) {
         return true;
       }
     }
@@ -365,7 +522,15 @@ bool plugins_set_enabled(const char *id, bool enabled) {
   }
   for (size_t i = 0; i < s_plugin_count; i++) {
     if (strcmp(s_plugins[i].id, id) == 0) {
+      bool was_enabled = s_plugins[i].enabled;
       s_plugins[i].enabled = enabled;
+      if (s_visible && s_emit != NULL && was_enabled != enabled) {
+        if (enabled && s_plugins[i].resume != NULL) {
+          s_plugins[i].resume();
+        } else if (!enabled && s_plugins[i].deinit != NULL) {
+          s_plugins[i].deinit();
+        }
+      }
       return true;
     }
   }
