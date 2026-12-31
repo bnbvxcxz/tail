@@ -113,7 +113,6 @@ function pushEvent(text, color) {
 
 var activeSubs = {};
 var lastValues = {};
-var loggedShapes = {};
 
 function unwrapValue(v, depth) {
   if (v === undefined || v === null || depth > 4) {
@@ -253,10 +252,6 @@ function syncPluginSubscriptions(settings) {
         if (!envelope || !envelope.instances || !envelope.instances.length) {
           return;
         }
-        if (!loggedShapes[src.key]) {
-          loggedShapes[src.key] = true;
-          console.log('SHAPE ' + src.category + '/' + src.item + ': ' + JSON.stringify(envelope.instances[0]));
-        }
         var line = src.format(envelope.instances[0]);
         if (!line || line === lastValues[src.key]) {
           return;
@@ -296,6 +291,7 @@ function hourOptions(selected) {
 }
 
 function buildConfigUrl(settings) {
+  var hasPlugins = (typeof Pebble.subscribeToSource === 'function');
   var html = [
     '<!DOCTYPE html><html><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -305,6 +301,8 @@ function buildConfigUrl(settings) {
     'h1{font-size:20px;margin:0 0 12px;}',
     'h2{font-size:14px;text-transform:uppercase;color:#999;margin:18px 0 8px;}',
     'label{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #222;}',
+    '.note{font-size:12px;color:#888;margin:4px 0 8px;}',
+    '.hidden{display:none;}',
     'select{background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;}',
     'button{margin-top:20px;width:100%;padding:12px;font-size:16px;background:#3aa0ff;color:#fff;border:0;border-radius:6px;}',
     '</style></head><body>',
@@ -315,8 +313,8 @@ function buildConfigUrl(settings) {
     '<option value="1"' + (settings.CFG_THEME_MODE === 1 ? ' selected' : '') + '>Light</option>',
     '<option value="2"' + (settings.CFG_THEME_MODE === 2 ? ' selected' : '') + '>Auto (schedule)</option>',
     '</select></label>',
-    '<label>Dark starts (Auto) <select id="CFG_DARK_START">' + hourOptions(settings.CFG_DARK_START) + '</select></label>',
-    '<label>Light starts (Auto) <select id="CFG_LIGHT_START">' + hourOptions(settings.CFG_LIGHT_START) + '</select></label>',
+    '<label id="ROW_DARK_START">Dark starts (Auto) <select id="CFG_DARK_START">' + hourOptions(settings.CFG_DARK_START) + '</select></label>',
+    '<label id="ROW_LIGHT_START">Light starts (Auto) <select id="CFG_LIGHT_START">' + hourOptions(settings.CFG_LIGHT_START) + '</select></label>',
     '<label>Text size <select id="CFG_FONT_SIZE">',
     '<option value="0"' + (settings.CFG_FONT_SIZE === 0 ? ' selected' : '') + '>Small (Lucida 12)</option>',
     '<option value="1"' + (settings.CFG_FONT_SIZE === 1 ? ' selected' : '') + '>Normal (Lucida 15)</option>',
@@ -328,7 +326,7 @@ function buildConfigUrl(settings) {
     '<option value="1"' + (settings.CFG_TIME_MODE === 1 ? ' selected' : '') + '>12-hour</option>',
     '<option value="2"' + (settings.CFG_TIME_MODE === 2 ? ' selected' : '') + '>24-hour</option>',
     '</select></label>',
-    '<label>Time log interval <select id="CFG_TIME_INTERVAL">',
+    '<label id="ROW_TIME_INTERVAL">Time log interval <select id="CFG_TIME_INTERVAL">',
     '<option value="1"' + (settings.CFG_TIME_INTERVAL === 1 ? ' selected' : '') + '>Every 1 min</option>',
     '<option value="5"' + (settings.CFG_TIME_INTERVAL === 5 ? ' selected' : '') + '>Every 5 min</option>',
     '<option value="15"' + (settings.CFG_TIME_INTERVAL === 15 ? ' selected' : '') + '>Every 15 min</option>',
@@ -345,11 +343,22 @@ function buildConfigUrl(settings) {
     checkboxRow('CFG_ENABLE_FOCUS', 'App Focus', settings.CFG_ENABLE_FOCUS),
     checkboxRow('CFG_ENABLE_HEALTH', 'Health (step milestones)', settings.CFG_ENABLE_HEALTH),
     '<h2>Pebble Plugins (Phone 2.0+)</h2>',
+    hasPlugins ? '' : '<p class="note">Not supported by this Pebble app version.</p>',
     checkboxRow('PLG_MUSIC', 'Music (music/track)', settings.PLG_MUSIC),
     checkboxRow('PLG_PHONE_STATE', 'Phone battery (phone/phone_state)', settings.PLG_PHONE_STATE),
     checkboxRow('PLG_CALENDAR', 'Calendar (calendar/event)', settings.PLG_CALENDAR),
     '<button id="save">Save</button>',
     '<script>',
+    'function syncRows(){',
+    'var isAuto=document.getElementById("CFG_THEME_MODE").value==="2";',
+    'document.getElementById("ROW_DARK_START").classList.toggle("hidden",!isAuto);',
+    'document.getElementById("ROW_LIGHT_START").classList.toggle("hidden",!isAuto);',
+    'var timeOn=document.getElementById("CFG_ENABLE_TIME").checked;',
+    'document.getElementById("ROW_TIME_INTERVAL").classList.toggle("hidden",!timeOn);',
+    '}',
+    'document.getElementById("CFG_THEME_MODE").addEventListener("change",syncRows);',
+    'document.getElementById("CFG_ENABLE_TIME").addEventListener("change",syncRows);',
+    'syncRows();',
     'document.getElementById("save").addEventListener("click",function(){',
     'var ids=["CFG_VIBRATE_BT","CFG_AUTO_MARQUEE","CFG_SLIDE_ANIM","CFG_ENABLE_TIME","CFG_ENABLE_QUIET","CFG_ENABLE_BT","CFG_ENABLE_BATT","CFG_ENABLE_FOCUS","CFG_ENABLE_HEALTH","PLG_MUSIC","PLG_PHONE_STATE","PLG_CALENDAR"];',
     'var cfg={};',
@@ -373,9 +382,6 @@ function buildConfigUrl(settings) {
 
 Pebble.addEventListener('ready', function () {
   syncPluginSubscriptions(loadSettings());
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports.pushEvent = pushEvent;
-  }
 });
 
 Pebble.addEventListener('showConfiguration', function () {
