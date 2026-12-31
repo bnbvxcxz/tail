@@ -13,12 +13,14 @@
         {
           "type": "font",
           "name": "FONT_12",
-          "file": "fonts/lucida.ttf"
+          "file": "fonts/lucida.ttf",
+          "characterRegex": "[\\x20-\\x7E\\u2026]"
         },
         {
           "type": "font",
           "name": "FONT_15",
-          "file": "fonts/lucida.ttf"
+          "file": "fonts/lucida.ttf",
+          "characterRegex": "[\\x20-\\x7E\\u2026]"
         },
         {
           "type": "bitmap",
