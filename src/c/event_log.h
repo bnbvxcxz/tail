@@ -69,6 +69,8 @@ const EventEntry *event_log_get_history(const EventLog *log, size_t age_index);
 // Returns true if there are queued events waiting to animate in.
 bool event_log_has_pending(const EventLog *log);
 
-// Returns the newest entry matching `source` across history (or queue if present),
+// Returns the newest entry matching `source` (and `color` when `match_color` is
+// true, e.g. to separate EVENT_SOURCE_EXTERNAL plugins) across queue and history,
 // or NULL if none exist. Useful for deduplicating repeated state on reload.
-const EventEntry *event_log_last_from_source(const EventLog *log, EventSource source);
+const EventEntry *event_log_last_from_source(const EventLog *log, EventSource source,
+                                             EventColor color, bool match_color);

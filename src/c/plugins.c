@@ -420,6 +420,27 @@ void plugins_set_always_tick(bool always_tick) {
   }
 }
 
+static bool plugins_set_enabled(const char *id, bool enabled) {
+  if (id == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < s_plugin_count; i++) {
+    if (strcmp(s_plugins[i].id, id) == 0) {
+      bool was_enabled = s_plugins[i].enabled;
+      s_plugins[i].enabled = enabled;
+      if (s_visible && s_emit != NULL && was_enabled != enabled) {
+        if (enabled && s_plugins[i].resume != NULL) {
+          s_plugins[i].resume();
+        } else if (!enabled && s_plugins[i].deinit != NULL) {
+          s_plugins[i].deinit();
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 void plugins_apply_config(const AppConfig *cfg) {
   if (cfg == NULL) {
     return;
@@ -516,23 +537,3 @@ bool plugins_handle_message(DictionaryIterator *iter) {
   return false;
 }
 
-bool plugins_set_enabled(const char *id, bool enabled) {
-  if (id == NULL) {
-    return false;
-  }
-  for (size_t i = 0; i < s_plugin_count; i++) {
-    if (strcmp(s_plugins[i].id, id) == 0) {
-      bool was_enabled = s_plugins[i].enabled;
-      s_plugins[i].enabled = enabled;
-      if (s_visible && s_emit != NULL && was_enabled != enabled) {
-        if (enabled && s_plugins[i].resume != NULL) {
-          s_plugins[i].resume();
-        } else if (!enabled && s_plugins[i].deinit != NULL) {
-          s_plugins[i].deinit();
-        }
-      }
-      return true;
-    }
-  }
-  return false;
-}

@@ -71,18 +71,21 @@ bool event_log_has_pending(const EventLog *log) {
   return log->queue_count > 0;
 }
 
-const EventEntry *event_log_last_from_source(const EventLog *log, EventSource source) {
+const EventEntry *event_log_last_from_source(const EventLog *log, EventSource source,
+                                             EventColor color, bool match_color) {
   // Check queued entries newest-to-oldest first.
   for (size_t i = 0; i < log->queue_count; i++) {
     size_t idx = (log->queue_head + log->queue_count - 1 - i) % EVENT_QUEUE_CAPACITY;
-    if ((EventSource)log->queue[idx].source == source) {
+    if ((EventSource)log->queue[idx].source == source &&
+        (!match_color || (EventColor)log->queue[idx].color == color)) {
       return &log->queue[idx];
     }
   }
   // Then check history newest-to-oldest.
   for (size_t age = 0; age < log->history_count; age++) {
     const EventEntry *entry = event_log_get_history(log, age);
-    if (entry != NULL && (EventSource)entry->source == source) {
+    if (entry != NULL && (EventSource)entry->source == source &&
+        (!match_color || (EventColor)entry->color == color)) {
       return entry;
     }
   }

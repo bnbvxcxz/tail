@@ -39,7 +39,7 @@
 #define MARQUEE_TICK_MS 120
 
 #if defined(PBL_PLATFORM_APLITE)
-  #define APPMESSAGE_INBOX_SIZE 128
+  #define APPMESSAGE_INBOX_SIZE 256
 #else
   #define APPMESSAGE_INBOX_SIZE 512
 #endif
@@ -762,7 +762,8 @@ static void on_plugin_event(EventSource source, EventColor color, const char *te
   if (!s_visible || text == NULL) {
     return;
   }
-  const EventEntry *prev = event_log_last_from_source(&s_log, source);
+  bool match_color = (source == EVENT_SOURCE_EXTERNAL);
+  const EventEntry *prev = event_log_last_from_source(&s_log, source, color, match_color);
   if (prev != NULL && strncmp(prev->text, text, EVENT_MAX_LEN - 1) == 0) {
     return;
   }
@@ -774,12 +775,37 @@ static void on_plugin_event(EventSource source, EventColor color, const char *te
 
 /************************** AppMessage *******************************/
 
-static bool read_bool_tuple(DictionaryIterator *iter, uint32_t key, bool *target) {
+static bool read_int_tuple(DictionaryIterator *iter, uint32_t key, int32_t *out) {
   Tuple *t = dict_find(iter, key);
   if (t == NULL) {
     return false;
   }
-  *target = (t->value->int32 != 0);
+  if (t->type == TUPLE_INT) {
+    *out = t->value->int32;
+    return true;
+  }
+  if (t->type == TUPLE_UINT) {
+    *out = (int32_t)t->value->uint32;
+    return true;
+  }
+  return false;
+}
+
+static bool read_bool_tuple(DictionaryIterator *iter, uint32_t key, bool *target) {
+  int32_t val = 0;
+  if (!read_int_tuple(iter, key, &val)) {
+    return false;
+  }
+  *target = (val != 0);
+  return true;
+}
+
+static bool read_u8_tuple(DictionaryIterator *iter, uint32_t key, uint8_t *target) {
+  int32_t val = 0;
+  if (!read_int_tuple(iter, key, &val)) {
+    return false;
+  }
+  *target = (uint8_t)val;
   return true;
 }
 
@@ -794,42 +820,12 @@ static void apply_config_message(DictionaryIterator *iter) {
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_BATT, &s_config.enable_battery);
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_FOCUS, &s_config.enable_focus);
   changed |= read_bool_tuple(iter, MESSAGE_KEY_CFG_ENABLE_HEALTH, &s_config.enable_health);
-
-  Tuple *theme_mode = dict_find(iter, MESSAGE_KEY_CFG_THEME_MODE);
-  if (theme_mode != NULL) {
-    s_config.theme_mode = (uint8_t)theme_mode->value->int32;
-    changed = true;
-  }
-
-  Tuple *dark_start = dict_find(iter, MESSAGE_KEY_CFG_DARK_START);
-  if (dark_start != NULL) {
-    s_config.dark_start_hour = (uint8_t)dark_start->value->int32;
-    changed = true;
-  }
-
-  Tuple *light_start = dict_find(iter, MESSAGE_KEY_CFG_LIGHT_START);
-  if (light_start != NULL) {
-    s_config.light_start_hour = (uint8_t)light_start->value->int32;
-    changed = true;
-  }
-
-  Tuple *font_size = dict_find(iter, MESSAGE_KEY_CFG_FONT_SIZE);
-  if (font_size != NULL) {
-    s_config.font_size = (uint8_t)font_size->value->int32;
-    changed = true;
-  }
-
-  Tuple *time_mode = dict_find(iter, MESSAGE_KEY_CFG_TIME_MODE);
-  if (time_mode != NULL) {
-    s_config.time_mode = (uint8_t)time_mode->value->int32;
-    changed = true;
-  }
-
-  Tuple *time_interval = dict_find(iter, MESSAGE_KEY_CFG_TIME_INTERVAL);
-  if (time_interval != NULL) {
-    s_config.time_interval = (uint8_t)time_interval->value->int32;
-    changed = true;
-  }
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_THEME_MODE, &s_config.theme_mode);
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_DARK_START, &s_config.dark_start_hour);
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_LIGHT_START, &s_config.light_start_hour);
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_FONT_SIZE, &s_config.font_size);
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_TIME_MODE, &s_config.time_mode);
+  changed |= read_u8_tuple(iter, MESSAGE_KEY_CFG_TIME_INTERVAL, &s_config.time_interval);
 
   if (changed) {
     app_config_sanitize(&s_config);
@@ -893,6 +889,9 @@ static void set_visible(bool visible) {
     }
     set_tap_subscribed(false);
     plugins_set_visible(false);
+    if (s_history_dirty) {
+      history_save();
+    }
   } else {
     plugins_set_visible(true);
     set_tap_subscribed(true);

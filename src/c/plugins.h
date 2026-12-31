@@ -48,6 +48,3 @@ void plugins_deinit(void);
 
 // Forward an incoming AppMessage dictionary to plugins until one handles it.
 bool plugins_handle_message(DictionaryIterator *iter);
-
-// Enable or disable a plugin by id at runtime.
-bool plugins_set_enabled(const char *id, bool enabled);
