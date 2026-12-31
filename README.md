@@ -1,18 +1,16 @@
 # Tail
 
-A terminal-style Pebble watchface inspired by `tail -f`, built on the same plugin/event-log core as [Events](https://github.com/bnbvxcxz/events) (originally created by **Chris Lewis (C-D-Lewis)**).
+A terminal-style Pebble watchface modeled after `tail -f`. It shares the same event log and plugin code as [Events](https://github.com/bnbvxcxz/events) (originally by Chris Lewis / [C-D-Lewis](https://github.com/C-D-Lewis/pebble-dev/tree/master/watchfaces/events)).
 
-- Original Events repository: <https://github.com/C-D-Lewis/pebble-dev/tree/master/watchfaces/events>
+## How it works
 
-## Features
-
-- **Pinned header bar** with clock (LECO font), cached battery %, Bluetooth status dot, and subtle `$ tail -f` prompt.
-- **Newest-at-top log stream** with short prefixes (`qt`, `bt`, `bat`, `stp`, `mus`, `phn`, `cal`) and a static block cursor (zero blink timer).
-- **Multi-platform layout** for `aplite`, `basalt`, `chalk`, `diorite`, and `emery` (Pebble Time 2), plus Timeline Quick View support via `unobstructed_area_service`.
-- **Zero-malloc ring buffer & FIFO animation queue** (`src/c/event_log.{h,c}`) with chunked persistence written only when history changes.
-- **Modular on-watch plugin registry** (`src/c/plugins.{h,c}`) with dynamic service subscriptions: `time` (off by default), `quiet_time`, `bluetooth`, `battery` (off by default in the log), `focus` (off by default), and `health` step milestones via `HealthEventSignificantUpdate`.
-- **Pebble 2.0+ Plugin Preview integration** (`src/pkjs/index.js`) for `music/track`, `phone/phone_state`, and optional `calendar/event`, using `Pebble.subscribeToSource()`.
-- **Battery-light lifecycle**: pauses timers, tap service, marquee, animations, and event ingestion when obscured/out of focus, with optional toggles for auto-marquee on open and slide animations.
+- Pinned header bar with the time (LECO font), cached battery %, Bluetooth dot, and a `$ tail -f` prompt.
+- Newest-at-top event stream using short prefixes (`qt`, `bt`, `bat`, `stp`, `mus`, `phn`, `cal`) and a static block cursor (no blink timer).
+- Supports `aplite`, `basalt`, `chalk`, `diorite`, and `emery` (Pebble Time 2), and adjusts for Timeline Quick View (`unobstructed_area_service`).
+- Uses a fixed-size ring buffer and FIFO animation queue in `src/c/event_log.{h,c}` with no `malloc`, writing history to storage in chunks only when something changes.
+- On-watch plugins (`src/c/plugins.{h,c}`) only subscribe to the services they need: `time` (off by default), `quiet_time`, `bluetooth`, `battery` (off by default in the log), `focus` (off by default), and `health` step milestones via `HealthEventSignificantUpdate`.
+- Phone-side sources (`src/pkjs/index.js`) use Pebble 2.0+'s `Pebble.subscribeToSource()` preview API for `music/track`, `phone/phone_state`, and optional `calendar/event`.
+- Pauses timers, the tap service, marquee, animations, and event ingestion when obscured or out of focus. Auto-marquee on open and slide animations can both be toggled in settings.
 
 ## Building
 
