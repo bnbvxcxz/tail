@@ -87,6 +87,8 @@ static int s_marquee_age = -1;
 static int16_t s_marquee_offset = 0;
 static int16_t s_marquee_overflow = 0;
 static int16_t s_marquee_text_w = 0;
+static size_t s_marquee_body_offset = 0;
+static int16_t s_marquee_prefix_w = 0;
 
 /************************** Theme & Font *****************************/
 
@@ -432,6 +434,25 @@ static void on_header_connection(bool connected) {
 
 /************************** Marquee (one-shot on shake) **************/
 
+// If `text` starts with a short log tag (1..4 chars) followed by space(s),
+// return the byte offset where the payload begins; otherwise 0.
+static size_t find_prefix_end(const char *text) {
+  if (text == NULL) {
+    return 0;
+  }
+  size_t i = 0;
+  while (i < 4 && text[i] != '\0' && text[i] != ' ') {
+    i++;
+  }
+  if (i == 0 || text[i] != ' ') {
+    return 0;
+  }
+  while (text[i] == ' ') {
+    i++;
+  }
+  return (text[i] != '\0') ? i : 0;
+}
+
 static void marquee_stop(void) {
   bool was_active = (s_marquee_age >= 0);
   if (s_marquee_timer != NULL) {
@@ -441,6 +462,8 @@ static void marquee_stop(void) {
   s_marquee_age = -1;
   s_marquee_offset = 0;
   s_marquee_overflow = 0;
+  s_marquee_body_offset = 0;
+  s_marquee_prefix_w = 0;
   s_marquee_phase = MARQUEE_PAUSE_START;
   if (s_marquee_layer != NULL) {
     layer_set_hidden(s_marquee_layer, true);
@@ -534,12 +557,49 @@ static void marquee_trigger_latest(void) {
       GTextAlignmentLeft
     );
     if (measured.w > view_w) {
+      GFont font = font_for_text(entry->text);
+      size_t body_off = find_prefix_end(entry->text);
+      int16_t prefix_w = 0;
+      int16_t scroll_text_w = measured.w;
+
+      if (body_off > 0 && body_off < 12) {
+        char prefix[12];
+        memcpy(prefix, entry->text, body_off);
+        prefix[body_off] = '\0';
+        GSize p_size = graphics_text_layout_get_content_size(
+          prefix,
+          font,
+          GRect(0, 0, view_w, s_line_box_height),
+          GTextOverflowModeFill,
+          GTextAlignmentLeft
+        );
+        GSize b_size = graphics_text_layout_get_content_size(
+          entry->text + body_off,
+          font,
+          GRect(0, 0, 2000, s_line_box_height),
+          GTextOverflowModeFill,
+          GTextAlignmentLeft
+        );
+        if (p_size.w > 0 && p_size.w < view_w - 20 && b_size.w > (view_w - p_size.w)) {
+          prefix_w = p_size.w;
+          scroll_text_w = b_size.w;
+        } else {
+          body_off = 0;
+        }
+      } else {
+        body_off = 0;
+      }
+
+      int16_t scroll_view_w = view_w - prefix_w;
       s_marquee_age = (int)age;
-      s_marquee_text_w = measured.w;
-      s_marquee_overflow = measured.w - view_w + 6;
+      s_marquee_body_offset = body_off;
+      s_marquee_prefix_w = prefix_w;
+      s_marquee_text_w = scroll_text_w;
+      s_marquee_overflow = scroll_text_w - scroll_view_w + 6;
       s_marquee_offset = 0;
       s_marquee_phase = MARQUEE_PAUSE_START;
-      layer_set_frame(s_marquee_layer, GRect(bounds.origin.x + H_PAD, y, view_w, s_line_box_height));
+      layer_set_frame(s_marquee_layer,
+                      GRect(bounds.origin.x + H_PAD + prefix_w, y, scroll_view_w, s_line_box_height));
       layer_set_hidden(s_marquee_layer, false);
       layer_mark_dirty(s_events_layer);
       layer_mark_dirty(s_marquee_layer);
@@ -573,10 +633,11 @@ static void marquee_layer_update(Layer *layer, GContext *ctx) {
     return;
   }
   GRect bounds = layer_get_bounds(layer);
+  const char *text = entry->text + s_marquee_body_offset;
   graphics_context_set_text_color(ctx, color_for_event((EventColor)entry->color));
   graphics_draw_text(
     ctx,
-    entry->text,
+    text,
     font_for_text(entry->text),
     GRect(-s_marquee_offset, 0, s_marquee_text_w + 8, bounds.size.h),
     GTextOverflowModeFill,
@@ -623,6 +684,24 @@ static void events_layer_update(Layer *layer, GContext *ctx) {
     seen_bucket_mask |= bit;
 
     if (s_marquee_age >= 0 && age == (size_t)s_marquee_age) {
+      if (s_marquee_body_offset > 0 && s_marquee_body_offset < 12) {
+        int16_t py = base_y + (int16_t)(age * s_line_height);
+        if (py < bounds.origin.y + bounds.size.h && py + s_line_box_height >= bounds.origin.y) {
+          char prefix[12];
+          memcpy(prefix, entry->text, s_marquee_body_offset);
+          prefix[s_marquee_body_offset] = '\0';
+          graphics_context_set_text_color(ctx, color_for_event((EventColor)entry->color));
+          graphics_draw_text(
+            ctx,
+            prefix,
+            font_for_text(entry->text),
+            GRect(bounds.origin.x + H_PAD, py, s_marquee_prefix_w + 2, s_line_box_height),
+            GTextOverflowModeFill,
+            GTextAlignmentLeft,
+            NULL
+          );
+        }
+      }
       continue;
     }
 
@@ -686,13 +765,15 @@ static void marquee_sync_position(void) {
   GRect bounds = layer_get_bounds(s_events_layer);
 #endif
   int16_t view_w = bounds.size.w - (2 * H_PAD);
+  int16_t scroll_view_w = view_w - s_marquee_prefix_w;
   int16_t base_y = bounds.origin.y + TOP_PAD + s_scroll_offset;
   int16_t y = base_y + (int16_t)(s_marquee_age * s_line_height);
-  if (y + s_line_box_height < bounds.origin.y || y >= bounds.origin.y + bounds.size.h || view_w <= 0) {
+  if (y + s_line_box_height < bounds.origin.y || y >= bounds.origin.y + bounds.size.h || scroll_view_w <= 0) {
     marquee_stop();
     return;
   }
-  layer_set_frame(s_marquee_layer, GRect(bounds.origin.x + H_PAD, y, view_w, s_line_box_height));
+  layer_set_frame(s_marquee_layer,
+                  GRect(bounds.origin.x + H_PAD + s_marquee_prefix_w, y, scroll_view_w, s_line_box_height));
 }
 
 static void marquee_on_entry_pushed(const EventEntry *pushed) {
