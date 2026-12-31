@@ -29,6 +29,8 @@ var PLUGIN_KEYS = {
   PLG_CALENDAR: 0
 };
 
+var MAX_CUSTOM_PLUGINS = 10;
+
 // Matches EventColor enum in src/c/event_log.h
 var COLOR = {
   DEFAULT: 0,
@@ -40,6 +42,36 @@ var COLOR = {
   MUTED: 6,
   ACCENT: 7
 };
+
+function sanitizeCustomPlugins(list) {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  var out = [];
+  for (var i = 0; i < list.length && out.length < MAX_CUSTOM_PLUGINS; i++) {
+    var entry = list[i];
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    var category = String(entry.category || '').trim();
+    var item = String(entry.item || '').trim();
+    if (!category || !item) {
+      continue;
+    }
+    var color = parseInt(entry.color, 10);
+    if (isNaN(color) || color < COLOR.DEFAULT || color > COLOR.ACCENT) {
+      color = COLOR.ACCENT;
+    }
+    out.push({
+      category: category,
+      item: item,
+      prop: String(entry.prop || '').trim(),
+      prefix: String(entry.prefix || '').trim(),
+      color: color
+    });
+  }
+  return out;
+}
 
 function mergeDefaults(target, defaults, source) {
   var key;
@@ -64,6 +96,7 @@ function loadSettings() {
   var out = {};
   mergeDefaults(out, WATCH_KEYS, parsed);
   mergeDefaults(out, PLUGIN_KEYS, parsed);
+  out.CUSTOM_PLUGINS = sanitizeCustomPlugins(parsed && parsed.CUSTOM_PLUGINS);
   return out;
 }
 
@@ -230,17 +263,69 @@ function stopPluginSub(sourceKey) {
   }
 }
 
+function buildCustomSources(customList) {
+  var out = [];
+  for (var i = 0; i < customList.length; i++) {
+    (function (cfg) {
+      var props = cfg.prop
+        ? cfg.prop.split(',').map(function (p) { return p.trim(); }).filter(Boolean)
+        : [];
+      var src = {
+        key: 'custom:' + cfg.category + '/' + cfg.item + ':' + props.join(','),
+        category: cfg.category,
+        item: cfg.item,
+        color: cfg.color,
+        format: function (inst) {
+          var val = props.length
+            ? firstProp(inst, props)
+            : firstProp(inst, ['displayText', 'text', 'title', 'label', 'name', 'value']);
+          if (val === null) {
+            val = unwrapValue(inst && inst.properties ? inst.properties : inst, 0);
+          }
+          if (!val || !String(val).trim()) {
+            return null;
+          }
+          val = String(val).trim();
+          return cfg.prefix ? (cfg.prefix + ' ' + val) : val;
+        }
+      };
+      if (props.length) {
+        src.properties = props;
+      }
+      out.push(src);
+    })(customList[i]);
+  }
+  return out;
+}
+
 function syncPluginSubscriptions(settings) {
   if (typeof Pebble.subscribeToSource !== 'function') {
     // Older Pebble mobile app or emulator without plugin preview host.
     return;
   }
 
-  PLUGIN_SOURCES.forEach(function (src) {
-    if (!settings[src.key]) {
-      stopPluginSub(src.key);
-      return;
+  var allSources = [];
+  var desiredKeys = {};
+  for (var i = 0; i < PLUGIN_SOURCES.length; i++) {
+    if (settings[PLUGIN_SOURCES[i].key]) {
+      allSources.push(PLUGIN_SOURCES[i]);
+      desiredKeys[PLUGIN_SOURCES[i].key] = true;
     }
+  }
+  var customSources = buildCustomSources(settings.CUSTOM_PLUGINS || []);
+  for (var j = 0; j < customSources.length; j++) {
+    allSources.push(customSources[j]);
+    desiredKeys[customSources[j].key] = true;
+  }
+
+  // Unsubscribe any built-in source toggled off or custom source removed.
+  Object.keys(activeSubs).forEach(function (k) {
+    if (!desiredKeys[k]) {
+      stopPluginSub(k);
+    }
+  });
+
+  allSources.forEach(function (src) {
     if (activeSubs[src.key]) {
       return;
     }
@@ -292,6 +377,7 @@ function hourOptions(selected) {
 
 function buildConfigUrl(settings) {
   var hasPlugins = (typeof Pebble.subscribeToSource === 'function');
+  var customJson = JSON.stringify(settings.CUSTOM_PLUGINS || []).replace(/</g, '\\u003c');
   var html = [
     '<!DOCTYPE html><html><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -303,6 +389,10 @@ function buildConfigUrl(settings) {
     'label{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #222;}',
     '.note{font-size:12px;color:#888;margin:4px 0 8px;}',
     '.hidden{display:none;}',
+    '.custom-item{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;padding:8px;margin:8px 0;}',
+    '.custom-item input,.custom-item select{width:100%;box-sizing:border-box;margin:4px 0;background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;}',
+    '.btn-sec{margin-top:8px;padding:8px;font-size:13px;background:#2a2a2a;color:#eee;border:1px solid #444;border-radius:4px;width:100%;}',
+    '.btn-del{margin-top:4px;padding:6px;font-size:12px;background:#3a1d1d;color:#f88;border:1px solid #522;border-radius:4px;width:100%;}',
     'select{background:#222;color:#eee;border:1px solid #444;padding:6px;border-radius:4px;}',
     'button{margin-top:20px;width:100%;padding:12px;font-size:16px;background:#3aa0ff;color:#fff;border:0;border-radius:6px;}',
     '</style></head><body>',
@@ -347,8 +437,33 @@ function buildConfigUrl(settings) {
     checkboxRow('PLG_MUSIC', 'Music (music/track)', settings.PLG_MUSIC),
     checkboxRow('PLG_PHONE_STATE', 'Phone battery (phone/phone_state)', settings.PLG_PHONE_STATE),
     checkboxRow('PLG_CALENDAR', 'Calendar (calendar/event)', settings.PLG_CALENDAR),
+    '<h2>Custom Sources (Advanced)</h2>',
+    '<p class="note">Subscribe to any Pebble 2.0+ category/item source.</p>',
+    '<div id="custom-list"></div>',
+    '<button type="button" class="btn-sec" id="add-custom">+ Add custom source</button>',
     '<button id="save">Save</button>',
     '<script>',
+    'var customList=' + customJson + ';',
+    'var colors=[[0,"Default"],[2,"Green"],[3,"Yellow"],[4,"Orange"],[5,"Blue"],[6,"Gray"],[7,"Cyan"]];',
+    'function renderCustom(){',
+    'var root=document.getElementById("custom-list");root.innerHTML="";',
+    'for(var i=0;i<customList.length;i++){',
+    '(function(idx,it){',
+    'var d=document.createElement("div");d.className="custom-item";',
+    'function inp(ph,key){var el=document.createElement("input");el.placeholder=ph;el.value=it[key]||"";el.addEventListener("input",function(){it[key]=el.value;});return el;}',
+    'd.appendChild(inp("category (e.g. weather)","category"));',
+    'd.appendChild(inp("item (e.g. current)","item"));',
+    'd.appendChild(inp("properties (optional, comma-sep)","prop"));',
+    'd.appendChild(inp("prefix (optional, e.g. wx)","prefix"));',
+    'var sel=document.createElement("select");',
+    'for(var c=0;c<colors.length;c++){var o=document.createElement("option");o.value=colors[c][0];o.textContent=colors[c][1];if(Number(it.color)===colors[c][0])o.selected=true;sel.appendChild(o);}',
+    'sel.addEventListener("change",function(){it.color=parseInt(sel.value,10);});d.appendChild(sel);',
+    'var del=document.createElement("button");del.type="button";del.className="btn-del";del.textContent="Remove";',
+    'del.addEventListener("click",function(){customList.splice(idx,1);renderCustom();});d.appendChild(del);',
+    'root.appendChild(d);',
+    '})(i,customList[i]);}}',
+    'document.getElementById("add-custom").addEventListener("click",function(){if(customList.length>=10)return;customList.push({category:"",item:"",prop:"",prefix:"",color:7});renderCustom();});',
+    'renderCustom();',
     'function syncRows(){',
     'var isAuto=document.getElementById("CFG_THEME_MODE").value==="2";',
     'document.getElementById("ROW_DARK_START").classList.toggle("hidden",!isAuto);',
@@ -369,6 +484,7 @@ function buildConfigUrl(settings) {
     'cfg.CFG_FONT_SIZE=parseInt(document.getElementById("CFG_FONT_SIZE").value,10);',
     'cfg.CFG_TIME_MODE=parseInt(document.getElementById("CFG_TIME_MODE").value,10);',
     'cfg.CFG_TIME_INTERVAL=parseInt(document.getElementById("CFG_TIME_INTERVAL").value,10);',
+    'cfg.CUSTOM_PLUGINS=customList;',
     'var m=location.search.match(/[?&]return_to=([^&]+)/);',
     'var returnTo=m?decodeURIComponent(m[1]):"pebblejs://close#";',
     'document.location=returnTo+encodeURIComponent(JSON.stringify(cfg));',
@@ -397,6 +513,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
     var current = loadSettings();
     mergeDefaults(current, WATCH_KEYS, updated);
     mergeDefaults(current, PLUGIN_KEYS, updated);
+    current.CUSTOM_PLUGINS = sanitizeCustomPlugins(updated.CUSTOM_PLUGINS);
     saveSettings(current);
 
     syncPluginSubscriptions(current);
