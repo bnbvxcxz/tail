@@ -58,8 +58,6 @@ static Window *s_window;
 static Layer *s_header_layer;
 static Layer *s_events_layer;
 static Layer *s_marquee_layer;
-static GFont s_custom_font_small = NULL;
-static GFont s_custom_font = NULL;
 static GFont s_font = NULL;
 static GFont s_header_font;
 static GFont s_header_meta_font;
@@ -105,53 +103,23 @@ static void refresh_theme(void) {
 static void apply_font_size(void) {
   switch (s_config.font_size) {
     case FONT_SIZE_SMALL:
-      if (s_custom_font != NULL) {
-        fonts_unload_custom_font(s_custom_font);
-        s_custom_font = NULL;
-      }
-      if (s_custom_font_small == NULL) {
-        s_custom_font_small = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_12));
-      }
-      s_font = s_custom_font_small;
-      s_line_height = 12;
-      s_line_box_height = 16;
+      s_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+      s_line_height = 14;
+      s_line_box_height = 18;
       break;
     case FONT_SIZE_LARGE:
-      if (s_custom_font_small != NULL) {
-        fonts_unload_custom_font(s_custom_font_small);
-        s_custom_font_small = NULL;
-      }
-      if (s_custom_font != NULL) {
-        fonts_unload_custom_font(s_custom_font);
-        s_custom_font = NULL;
-      }
       s_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
       s_line_height = 18;
       s_line_box_height = 22;
       break;
     case FONT_SIZE_XL:
-      if (s_custom_font_small != NULL) {
-        fonts_unload_custom_font(s_custom_font_small);
-        s_custom_font_small = NULL;
-      }
-      if (s_custom_font != NULL) {
-        fonts_unload_custom_font(s_custom_font);
-        s_custom_font = NULL;
-      }
       s_font = fonts_get_system_font(FONT_KEY_GOTHIC_24);
       s_line_height = 24;
       s_line_box_height = 28;
       break;
     case FONT_SIZE_NORMAL:
     default:
-      if (s_custom_font_small != NULL) {
-        fonts_unload_custom_font(s_custom_font_small);
-        s_custom_font_small = NULL;
-      }
-      if (s_custom_font == NULL) {
-        s_custom_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_15));
-      }
-      s_font = s_custom_font;
+      s_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
       s_line_height = NORMAL_LINE_HEIGHT;
       s_line_box_height = NORMAL_LINE_BOX_HEIGHT;
       break;
@@ -173,11 +141,7 @@ static int16_t marquee_step_px(void) {
 }
 
 static GFont font_for_entry(const EventEntry *entry) {
-  if (entry != NULL &&
-      (s_config.font_size == FONT_SIZE_NORMAL || s_config.font_size == FONT_SIZE_SMALL) &&
-      (entry->flags & EVENT_FLAG_NON_ASCII) != 0) {
-    return fonts_get_system_font(FONT_KEY_GOTHIC_14);
-  }
+  (void)entry;
   return s_font;
 }
 
@@ -1222,14 +1186,6 @@ static void window_unload(Window *window) {
   layer_destroy(s_header_layer);
   s_header_layer = NULL;
 
-  if (s_custom_font_small != NULL) {
-    fonts_unload_custom_font(s_custom_font_small);
-    s_custom_font_small = NULL;
-  }
-  if (s_custom_font != NULL) {
-    fonts_unload_custom_font(s_custom_font);
-    s_custom_font = NULL;
-  }
   s_font = NULL;
 }
 
