@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "author": "ixxz",
+  "author": "bnbvxcxz",
   "private": true,
   "dependencies": {},
   "keywords": [
@@ -18,7 +18,7 @@
         },
         {
           "type": "font",
-          "name": "FONT_15",
+          "name": "FONT_14",
           "file": "fonts/terminus.ttf",
           "characterRegex": "[\\x20-\\x7E\\u2026]"
         },
@@ -65,7 +65,8 @@
       "emery"
     ],
     "capabilities": [
-      "configurable"
+      "configurable",
+      "health"
     ]
   },
   "name": "tail"

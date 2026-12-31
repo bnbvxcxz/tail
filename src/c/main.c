@@ -149,7 +149,7 @@ static void apply_font_size(void) {
         s_custom_font_small = NULL;
       }
       if (s_custom_font == NULL) {
-        s_custom_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_15));
+        s_custom_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_14));
       }
       s_font = s_custom_font;
       s_line_height = NORMAL_LINE_HEIGHT;
